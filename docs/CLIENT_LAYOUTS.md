@@ -416,7 +416,11 @@ The status, friend-data and lobby-invite messages are not affected.
 
 **Library surface.** The seven exports the host asks for are present (41
 exports in both builds, the same names), as are `SteamClient021` and
-`CLIENTENGINE_INTERFACE_VERSION005`. The DLL imports the same libraries as
+`CLIENTENGINE_INTERFACE_VERSION005`. The one public call, slot 23 of the
+SteamClient021 adapter (RTTI `CAdapterSteamClient021`), is instruction-identical
+to January's: it forwards to the engine's slot 49 (`jmp [vtable+0x188]`),
+BShutdownIfAllPipesClosed, which is the same function in both builds apart
+from one thread-local offset and one added assertion call. The DLL imports the same libraries as
 January plus `ntdll.dll` (`NtQueryInformationProcess`,
 `RtlNtStatusToDosError`); `tier0_s64.dll` and `vstdlib_s64.dll` come with it
 in `bins_win64`. Public interface names this build has and January lacks:

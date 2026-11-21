@@ -20,6 +20,7 @@ For the build whose SHA-256 the DLL has, it checks:
     the bundle constructor stores the interface map Dock expects, and
     GetAPICallResult forwards to IClientUtils::GetAPICallResult;
   - the callbacks Dock decodes are posted with the sizes it requires;
+  - the public shutdown call reaches the engine's BShutdownIfAllPipesClosed;
   - the exports and interface names the host asks for are there.
 """
 from pathlib import Path
@@ -272,6 +273,15 @@ assert sizes_near(b'\x41\xb9'+struct.pack('<I', 1270027), b'\x41\xb8', 24, 24) =
 assert sizes_near(b'\xba'+struct.pack('<I', 1020025), b'\x41\xb9', 24, 0) == {8}, 'callback 1020025 is not 8 bytes'
 assert sizes_near(b'\xba'+struct.pack('<I', 1020024), b'\x41\xb9', 24, 0) == {12}, 'callback 1020024 is not 12 bytes'
 print('PASS: callbacks 1270027 (524 bytes), 1020025 (8 bytes) and 1020024 (12 bytes)')
+
+# The one public call the host makes: BShutdownIfAllPipesClosed, slot 23 of the
+# SteamClient021 adapter, which forwards to the engine's slot 49 (vtable+0x188),
+# the function that asserts `!g_pSteamClientInternal` before it shuts down.
+adapter = slot_rva(vtable('CAdapterSteamClient021'), 23)
+assert b'\x48\xff\xa2\x88\x01\x00\x00' in image[adapter:function(adapter)[1]], 'SteamClient021 slot 23 does not forward to engine slot 49'
+shutdown = slot_rva(vtable('CSteamClient'), 49)
+assert b'!g_pSteamClientInternal' in lea_strings(shutdown, shutdown+0x180), 'engine slot 49 is not BShutdownIfAllPipesClosed'
+print('PASS: SteamClient021 slot 23 forwards to engine slot 49, BShutdownIfAllPipesClosed')
 
 # What the host asks the library for by name.
 count, names_rva = struct.unpack_from('<I', image, export_dir+24)[0], struct.unpack_from('<I', image, export_dir+32)[0]

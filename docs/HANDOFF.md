@@ -636,7 +636,7 @@ the inspection are in `docs/CLIENT_LAYOUTS.md`, "202611".
   the slot, the RVA, the method name, the IPC function ID and that Valve's
   dispatcher handles that ID under the same name; the four accessors' bundle
   fields against the bundle constructor; GetAPICallResult's forward; the three
-  callback sizes; the exports. `tools/compare-client-wrappers.py` (needs
+  callback sizes; the public shutdown call; the exports. `tools/compare-client-wrappers.py` (needs
   llvm-objdump) finds the methods of another build by name and compares the
   wrappers with a pinned build's: 33 of 34 identical against January, the
   34th (GetAPICallResult) with reordered loads only.
