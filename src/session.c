@@ -58,16 +58,16 @@ static int offline_session(HMODULE module, void *engine, void *client_user, cons
                            uint32_t app, const struct dock_client_layout *layout, bool use_list)
 {
     void **v = *(void ***)client_user;
-    int32_t can = ((can_offline_fn)v[214])(client_user);
+    int32_t can = ((can_offline_fn)v[layout->slot_can_offline])(client_user);
     o->event("session-offline-can", can);
     if (can != 1) return 50;
     /* The wrapper takes one bool whose meaning the interface does not name; the
      * client is asked with false first and, only if it refuses, once with true.
      * Which one it accepted is reported. */
-    int32_t started = ((logon_offline_fn)v[215])(client_user, false);
+    int32_t started = ((logon_offline_fn)v[layout->slot_logon_offline])(client_user, false);
     o->event("session-offline-logon-result", started);
     if (started != 1) {
-        started = ((logon_offline_fn)v[215])(client_user, true);
+        started = ((logon_offline_fn)v[layout->slot_logon_offline])(client_user, true);
         o->event("session-offline-logon-retry", started);
     }
     if (started != 1) return 51;
@@ -93,13 +93,13 @@ static int offline_session(HMODULE module, void *engine, void *client_user, cons
         /* The client loads its cached licences after the offline logon; give it a
          * second before the first question, then ask once a second. */
         if (now - begin >= 1000 && now - last_list >= 1000) {
-            bool entitled = ((subscribed_fn)v[181])(client_user, app);
+            bool entitled = ((subscribed_fn)v[layout->slot_subscribed])(client_user, app);
             bool listed = false;
             int32_t count = -1;
             if (entitled || use_list) {
                 uint32_t *apps = calloc(65536, sizeof(uint32_t));
                 if (!apps) return 36;
-                count = ((subscriptions_fn)v[182])(client_user, apps, 65536, true);
+                count = ((subscriptions_fn)v[layout->slot_subscriptions])(client_user, apps, 65536, true);
                 if (count < 0 || count >= 65536) { free(apps); return 36; }
                 listed = sh_subscription_list_contains(apps, count, 65536, app);
                 free(apps);
@@ -138,7 +138,7 @@ int sh_session(HMODULE module, void *engine, const struct sh_api *api,
     const struct { unsigned slot; uintptr_t rva; } methods[] = {
         {1, layout->logon}, {4, layout->logged_on}, {6, layout->connected},
         {49, layout->cached}, {50, layout->select_account}, {56, layout->token},
-        {181, layout->subscribed}, {182, layout->subscriptions}
+        {layout->slot_subscribed, layout->subscribed}, {layout->slot_subscriptions, layout->subscriptions}
     };
     for (unsigned i = 0; i < sizeof(methods)/sizeof(methods[0]); ++i) {
         if (!method_is(module, client_user, methods[i].slot, methods[i].rva)) {
@@ -153,8 +153,8 @@ int sh_session(HMODULE module, void *engine, const struct sh_api *api,
     const char *offline_setting = getenv("MADEIRA_DOCK_OFFLINE_LOGON");
     bool offline_abi = !(offline_setting && !strcmp(offline_setting, "0")) &&
         method_is(module, client_user, 5, layout->logon_state) &&
-        method_is(module, client_user, 214, layout->can_offline) &&
-        method_is(module, client_user, 215, layout->logon_offline);
+        method_is(module, client_user, layout->slot_can_offline, layout->can_offline) &&
+        method_is(module, client_user, layout->slot_logon_offline, layout->logon_offline);
     o->event("session-offline-abi", offline_abi);
     if (!enabled("MADEIRA_STEAM_HOST_LOGIN")) {
         o->event("session-login-disabled", 1);
@@ -262,7 +262,7 @@ int sh_session(HMODULE module, void *engine, const struct sh_api *api,
          * If Valve's client says the account may log on offline, do that instead
          * of waiting out the 90 s. A client that says no keeps waiting as before. */
         if (offline_abi && !was_online && connect_failures && o->now_ms() - begin >= 20000) {
-            int32_t can = ((can_offline_fn)v[214])(client_user);
+            int32_t can = ((can_offline_fn)v[layout->slot_can_offline])(client_user);
             o->event("session-offline-fallback", can);
             if (can == 1) {
                 result = offline_session(module, engine, client_user, api, o, pipe, user, id,
@@ -303,7 +303,7 @@ int sh_session(HMODULE module, void *engine, const struct sh_api *api,
          * A true subscription is required; timeout never permits launch.
          */
         if (was_online && !offline_since && now - online_at >= 5000) {
-            bool entitled = ((subscribed_fn)v[181])(client_user, (uint32_t)app);
+            bool entitled = ((subscribed_fn)v[layout->slot_subscribed])(client_user, (uint32_t)app);
             if (!entitled && now - last_probe >= 10000) {
                 /* Not yet, every 10 s: how many apps the account's licences give the
                  * client so far, and whether it owns app 0 (the client itself, which
@@ -313,10 +313,10 @@ int sh_session(HMODULE module, void *engine, const struct sh_api *api,
                 uint32_t *probe = calloc(65536, sizeof(uint32_t));
                 if (probe) {
                     o->event("session-online-subscription-count",
-                             ((subscriptions_fn)v[182])(client_user, probe, 65536, true));
+                             ((subscriptions_fn)v[layout->slot_subscriptions])(client_user, probe, 65536, true));
                     free(probe);
                 }
-                o->event("session-online-app-zero-query", ((subscribed_fn)v[181])(client_user, 0));
+                o->event("session-online-app-zero-query", ((subscribed_fn)v[layout->slot_subscribed])(client_user, 0));
                 last_probe = now;
             }
             /* The list of the account's subscribed apps is Valve's client's other
@@ -328,7 +328,7 @@ int sh_session(HMODULE module, void *engine, const struct sh_api *api,
             if (entitled || (use_list && now - last_list >= 1000)) {
                 uint32_t *apps = calloc(65536, sizeof(uint32_t));
                 if (!apps) { result = 36; break; }
-                int32_t count = ((subscriptions_fn)v[182])(client_user, apps, 65536, true);
+                int32_t count = ((subscriptions_fn)v[layout->slot_subscriptions])(client_user, apps, 65536, true);
                 bool listed = false;
                 if (count < 0 || count >= 65536) {
                     free(apps); result = 36; break;
@@ -341,8 +341,8 @@ int sh_session(HMODULE module, void *engine, const struct sh_api *api,
                     o->event("session-subscription-count", count);
                     o->event("session-requested-app-listed", listed);
                     if (!entitled) o->event("session-entitlement-source", 182);
-                    o->event("session-app-zero-query", ((subscribed_fn)v[181])(client_user, 0));
-                    o->event("session-invalid-app-query", ((subscribed_fn)v[181])(client_user, UINT32_MAX));
+                    o->event("session-app-zero-query", ((subscribed_fn)v[layout->slot_subscribed])(client_user, 0));
+                    o->event("session-invalid-app-query", ((subscribed_fn)v[layout->slot_subscribed])(client_user, UINT32_MAX));
                     result = listed ? 0 : 35;
                     /* For the launcher's "saved for offline play" mark: whether
                      * Valve's client now holds what it needs to log this account
@@ -350,14 +350,14 @@ int sh_session(HMODULE module, void *engine, const struct sh_api *api,
                      * confirmed and again after the game, since the client fetches
                      * its offline logon ticket on its own schedule. */
                     if (!result && offline_abi) {
-                        int32_t ready = ((can_offline_fn)v[214])(client_user);
+                        int32_t ready = ((can_offline_fn)v[layout->slot_can_offline])(client_user);
                         o->event("session-offline-ready", ready);
                         offline_reported = ready == 1;
                     }
                     if (!result && enabled("MADEIRA_STEAM_HOST_LAUNCH")) {
                         result = sh_launch(module, engine, client_user, api, o, pipe, user, id, (uint32_t)app, layout);
                         if (offline_abi && !offline_reported)
-                            o->event("session-offline-ready", ((can_offline_fn)v[214])(client_user));
+                            o->event("session-offline-ready", ((can_offline_fn)v[layout->slot_can_offline])(client_user));
                     }
                     break;
                 }
@@ -374,7 +374,7 @@ int sh_session(HMODULE module, void *engine, const struct sh_api *api,
     if (result == 34 && was_online) {
         uint32_t *apps = calloc(65536, sizeof(uint32_t));
         if (apps) {
-            int32_t count = ((subscriptions_fn)v[182])(client_user, apps, 65536, true);
+            int32_t count = ((subscriptions_fn)v[layout->slot_subscriptions])(client_user, apps, 65536, true);
             o->event("session-timeout-subscription-count", count);
             if (count >= 0 && count < 65536)
                 o->event("session-timeout-app-listed",

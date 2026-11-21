@@ -14,6 +14,12 @@ PE timestamp 1769726215. `MADEIRA_DOCK_CLIENT_202601=0` disables this adapter.
 `[steam-host] ml1860 session-client-adapter=202601` identifies selection;
 it is not authentication or entitlement evidence.
 
+A third build is supported since 2026-11-21: Valve's client of 2026-11-13,
+`669fa08e259277fbf5a1dfe15ce88afe734e89151194304b44d92f418dcc985b`, adapter
+202611. Its section is at the end of this file. Four of its `IClientUser`
+methods sit one slot later than in the two builds above, so those four slot
+numbers are part of each layout (`slot_*` in `src/client_layout.h`).
+
 ## Provenance and independent inspection
 
 Fetched from Valve on 2026-09-24 via HTTPS:
@@ -112,8 +118,9 @@ at runtime: this is static evidence only.
 
 ## Offline logon (see OFFLINE.md)
 
-Both pinned builds add three called methods on IClientUserMap, at the same
-slots in each: 5 `GetLogonState` (September RVA `0x77e460`, January
+Both builds pinned at the time (202601, 202609) add three called methods on
+IClientUserMap, at the same slots in each (202611 has the last two at 215 and
+216, see its section): 5 `GetLogonState` (September RVA `0x77e460`, January
 `0x7612c0`, IPC function `0xb3679023`), 214 `CanLogonOffline` (`0x73cbb0` /
 `0x720330`, `0xe391b9f0`) and 215 `LogOnOffline` (`0x8415d0` / `0x81dad0`,
 `0x706f013f`). `tools/check-client-layout.py` verifies slot, RVA, the method
@@ -236,3 +243,201 @@ status sender `0x590850` needs logon state 4 and drops an unchanged status
 
 Service calls use EMsg 151 with header field 12 target_job_name; Dock sends
 `Chat.RequestFriendPersonaStates#1` this way (no response is read).
+
+## 202611: Valve's client of 2026-11-13
+
+Added 2026-11-21 for games whose Steam library asks for interfaces the two
+earlier builds do not have. Static inspection only, as for the builds above:
+nothing of Valve's was loaded or run, and this section is **not** evidence
+that sign-in, launch, custom executables, offline logon or friends work on
+this build. No device or Windows run has been made with it.
+
+### Provenance
+
+Fetched from Valve on 2026-11-21 via HTTPS:
+`https://client-update.akamai.steamstatic.com/steam_client_win64`. The
+returned manifest reports version 1794536281 (2026-11-13 02:18 UTC) and names
+two packages, downloaded from the same host. Size and SHA-256 of each match
+the manifest:
+
+| Package | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `bins_win64.zip.119a215939f1426cff28bdf03a5c55fcd865720c` | 64658652 | `5c9337cc6712adc696db81d483cc63663559bcf8604539f6b745883f505526d6` |
+| `steam_win64_steamrow.zip.42bca491d43dcfea62720044b1b8abdbb185b3fc` | 2696423 | `3f23dea515f9ef1470fd69283603f6852a823598de0b11f743f97592e27bf49f` |
+
+`bins_win64` carries `steamclient64.dll` (26787480 bytes, SHA-256
+`669fa08e259277fbf5a1dfe15ce88afe734e89151194304b44d92f418dcc985b`, PE
+timestamp 1794535322) and the 32-bit `steamclient.dll` for 32-bit games
+(`7388369f247540f125e4f766952e66afff4f292d9f3c501ff5cc9bd5ba7e590e`);
+`steam_win64` carries `steam.exe` only, which Dock never starts. The
+Authenticode SHA-256 digest computed from `steamclient64.dll`
+(`1c9475b8bcef7476c0286f64f16ecdb132cc098e4ad1d14a29a413ff6d7e280a`) is the
+digest in the file's embedded signature, whose certificates name Valve Corp.;
+the signature itself was not verified cryptographically (no Windows at hand).
+The January file gives the same result by the same method. The January DLL for
+the comparison was fetched the same day from the win32 manifest (still version
+1769731672, archive and DLL fingerprints as recorded above). Downloaded files
+and analysis output were kept outside the repository; no Valve DLL or archive
+is included in the app or the repository.
+
+The September packages still answer on the same host by their file names (a
+size-only request, 2026-11-21), but were not downloaded for this work: this
+build was compared with January only.
+
+### How the table was derived
+
+`tools/compare-client-wrappers.py JANUARY_DLL NEW_DLL` (llvm-objdump, static)
+finds every IPC method in the new build **by the name its wrapper carries**,
+not by January's slot number, compares the wrapper with January's and prints
+the table. `tools/check-client-layout.py NEW_DLL` (Python only) then checks
+what `src/client_layout.c` pins; it passes on this build and on January.
+
+RTTI gives offset-zero vtables CSteamClient at RVA 0x138f580 (83 methods;
+January has 81: two were added at slots 80 and 81, after every slot Dock
+calls), IClientUserMap at 0x1357d28 (260), IClientAppManagerMap at 0x135f708
+(115: two were appended), IClientFriendsMap at 0x135b2f0 (246) and
+IClientSharedConnectionMap at 0x1367f68 (8).
+
+**Four IClientUser slots moved.** `OnSiteAssociationApproval` is new at slot
+80, and January's last method (`SaveHardwareInformationToAccount`, 259) is
+gone, so the table is as long as before and every method from 80 on is one
+slot later. Dock calls four of them. In this build slot 181 is an 11-byte stub
+and slot 214 is `BTextFilterIgnoresFriends`: January's numbers would call
+other methods here, which is why the slots are data of the layout and why the
+host matches slot and RVA together before every call.
+
+| Field | Table | Slot | RVA | Method | IPC function |
+| --- | --- | ---: | --- | --- | --- |
+| engine_user | CSteamClient | 8 | 0x9aa4b0 | accessor, bundle field 0x18 | |
+| engine_result | CSteamClient | 33 | 0x9a8060 | GetAPICallResult | |
+| engine_manager | CSteamClient | 43 | 0x9a81f0 | accessor, bundle field 0x90 | |
+| logon | IClientUserMap | 1 | 0x8772a0 | LogOn | 0x3e52b2f9 |
+| logged_on | IClientUserMap | 4 | 0x75e0e0 | BLoggedOn | 0x65850106 |
+| connected | IClientUserMap | 6 | 0x7513f0 | BConnected | 0x18cc59b3 |
+| cached | IClientUserMap | 49 | 0x756c00 | BHasCachedCredentials | 0x5684f5d5 |
+| select_account | IClientUserMap | 50 | 0x88fcf0 | SetAccountNameForCachedCredentialLogin | 0x90964b30 |
+| token | IClientUserMap | 56 | 0x8a0450 | SetLoginToken | 0xb62221a4 |
+| running | IClientUserMap | 67 | 0x75a320 | BIsGameRunning | 0x430d91a8 |
+| subscribed | IClientUserMap | **182** | 0x75d640 | BIsSubscribedApp | 0x8d36eb50 |
+| subscriptions | IClientUserMap | **183** | 0x7ba890 | GetSubscribedApps | 0x8532d0ee |
+| launch | IClientAppManagerMap | 2 | 0x874f20 | LaunchApp | 0x0f248f7f |
+| install_dir | IClientAppManagerMap | 5 | 0x780950 | GetAppInstallDir | 0x369a58d8 |
+| ceg_request | IClientUserMap | 71 | 0x884890 | RequestCustomBinaries | 0x08711e2c |
+| logon_state | IClientUserMap | 5 | 0x7a6490 | GetLogonState | 0xb3679023 |
+| can_offline | IClientUserMap | **215** | 0x764ef0 | CanLogonOffline | 0xe391b9f3 |
+| logon_offline | IClientUserMap | **216** | 0x877580 | LogOnOffline | 0x706f013e |
+| engine_friends | CSteamClient | 13 | 0x9a8850 | accessor, bundle field 0x20 | |
+| friend_count | IClientFriendsMap | 7 | 0x797b70 | GetFriendCount | 0x1e61eaea |
+| friend_by_index | IClientFriendsMap | 10 | 0x7974e0 | GetFriendByIndex | 0x272df28d |
+| friend_state | IClientFriendsMap | 13 | 0x7990d0 | GetFriendPersonaState | 0xbb9a6e98 |
+| friend_name | IClientFriendsMap | 14 | 0x798a30 | GetFriendPersonaName | 0x3063e89a |
+| friend_game | IClientFriendsMap | 23 | 0x798060 | GetFriendGamePlayed | 0xe0ce182e |
+| friend_presence | IClientFriendsMap | 93 | 0x7998c0 | GetFriendRichPresence | 0xa4bf8b60 |
+| friend_invite | IClientFriendsMap | 215 | 0x86c420 | InviteUserToGame | 0x481f046d |
+| friend_join_lobby | IClientFriendsMap | 194 | 0x878b90 | NotifyLobbyJoinRequested | 0x0e74cb2a |
+| friend_join_presence | IClientFriendsMap | 195 | 0x878ff0 | NotifyRichPresenceJoinRequested | 0x5fe1c8cf |
+| persona_state | IClientFriendsMap | 4 | 0x7adc20 | GetPersonaState | 0x534bc194 |
+| set_persona_state | IClientFriendsMap | 5 | 0x8a32a0 | SetPersonaState (pinned, not called) | 0xe333cf87 |
+| request_user_info | IClientFriendsMap | 32 | 0x888020 | RequestUserInformation (pinned, not called) | 0xbc9a7cbb |
+| engine_shared | CSteamClient | 69 | 0x9a9b50 | accessor, bundle field 0x118 | |
+| shared_allocate | IClientSharedConnectionMap | 0 | 0x74e460 | AllocateSharedConnection | 0x309e42df |
+| shared_send | IClientSharedConnectionMap | 2 | 0x88d020 | SendMessage | 0x8ad70ab0 |
+
+**Names and IPC function IDs.** Each of the 29 IPC wrappers names its method
+and its interface through RIP-relative LEAs and serializes the function ID in
+the table, then the fencepost. Valve's own dispatcher compares each ID exactly
+once (`cmp eax, id`), in a block that names the same method, checks the same
+fencepost (`add eax, fencepost - id`) and calls the implementation (RTTI
+classes CUser, CUserAppManager, CUserFriends, CClientSharedConnection)
+through the **same slot number** as the wrapper's. So client side and server
+side agree on every slot above, the four moved ones included (182, 183, 215,
+216 on both sides).
+
+Function IDs are the same as January's for the IClientUser methods Dock calls
+below slot 80 and for all of IClientFriends. They differ in their low bits for
+the four moved methods and for every method of IClientAppManager and
+IClientSharedConnection, although those two tables did not move a slot Dock
+calls. The fencepost shows the pattern: `fencepost - id` is 0x3F01 larger than
+in January for each moved IClientUser method (CanLogonOffline here has the
+value LogOnOffline has in January), 4 x 0x3F01 larger for all of
+IClientAppManager's named methods and 66 x 0x3F01 larger for all eight of
+IClientSharedConnection's, and unchanged for all of IClientFriends'. That is
+what constants numbered by a method's place in Valve's interface descriptions
+would give when declarations are added ahead of them; it is a reading of the
+numbers, not something the DLL states. Both ends are Valve's own matching
+code and Dock sends neither constant. `tools/check-client-layout.py` records
+the IDs per build for that reason.
+
+**Wrapper ABI against January.** 33 of the 34 called functions have identical
+instructions once call targets, data addresses and jump targets are renamed by
+order, apart from two things: the function ID and fencepost constants above,
+and the signed-negative cleanup test already noted between January and
+September (`cmp [m], 0; jl` in January, `mov r, [m]; shr r, 31; test; jne`
+here; the same condition). Argument registers, serialized widths, the order of
+writes, the response byte (11) and the reply reads are the same in all of
+them: the argument tables of the Friends section above, the
+RequestCustomBinaries and offline-logon notes, and LaunchApp's and
+GetSubscribedApps's signatures hold unchanged. The 34th, GetAPICallResult
+(CSteamClient slot 33), reorders loads before the same two calls
+(`this->[+0x70](pipe)`, then that object's `[+0xc0]` with the same handle,
+buffer, size, expected callback and failure pointer); `[+0xc0]` is
+IClientUtilsMap slot 24, which names `GetAPICallResult` in both builds.
+
+**Accessors.** CSteamClient slots 8, 43, 13 and 69 are instruction-identical
+to January and return bundle fields 0x18, 0x90, 0x20 and 0x118. The bundle
+constructor (`0xa52b50`) stores there the objects it builds with vtables
+IClientUserMap (built at `0x76f810`, stored at `0xa52dc3`),
+IClientAppManagerMap (`0x76cfc0`, `0xa52de0`), IClientFriendsMap (`0x76d740`,
+`0xa52bdb`) and IClientSharedConnectionMap (`0x76ecd0`, `0xa52cd9`).
+
+**Callbacks.** The launch result is posted as callback 1270027 with 0x20c =
+524 bytes at both of its sites (`0x4eca9a`, `0xa83a24`): the GameID at 0, the
+EAppError at +8, the detail text from +12, as before. The custom-executable
+job result 1020025 is posted with 8 bytes (`0x53765e`, `0x537db0`: EResult,
+AppID) and the server reply 1020024 with 12 (`0x57922d`). Same IDs, sizes and
+field order as in January.
+
+**Implementations (bounded).** RequestCustomBinaries (`0xa15c90`) is January's
+`0x9b0860` instruction for instruction except member offsets: it writes 0
+through the fifth value, then returns 2, 10, 1 or 9 on the same conditions.
+LaunchApp still creates a `CAPIJobLaunchApp` from the same four values. The
+other implementations differ by compiler and inlining choices; nothing was
+found that changes what Dock passes or reads, with one exception.
+
+**One behaviour change found: SendMessage.**
+`CClientSharedConnection::SendMessage` (`0x595bd0`) now reads a state field of
+the client's connection object first (`cmp dword ptr [rcx+0x130], 4`). When it
+is not 4 and the message's EMsg is 151 (a service method call) or 5594, it
+returns false without sending; in every other case it goes on as in January.
+Dock's `Chat.RequestFriendPersonaStates#1` is an EMsg 151 message: on this
+build it is refused until the client is fully logged on, and
+`sh_friends_poll` already tries a failed sign-in again every 5 s, five times.
+The status, friend-data and lobby-invite messages are not affected.
+
+**Library surface.** The seven exports the host asks for are present (41
+exports in both builds, the same names), as are `SteamClient021` and
+`CLIENTENGINE_INTERFACE_VERSION005`. The DLL imports the same libraries as
+January plus `ntdll.dll` (`NtQueryInformationProcess`,
+`RtlNtStatusToDosError`); `tier0_s64.dll` and `vstdlib_s64.dll` come with it
+in `bins_win64`. Public interface names this build has and January lacks:
+`SteamUtils011`, `SteamUser024`, `SteamInput007`,
+`SteamNetworkingSockets013`, `SteamGameServer016`,
+`SteamMatchMakingServers003`.
+
+### What this does not establish
+
+- Any runtime behaviour: sign-in with the native token, licence answers,
+  LaunchApp and its callback, custom executables and Valve's 32-bit client
+  service, offline logon, friends. All of it needs a device run.
+- That the Friends reasoning of 2026-10-30 (the client leaving the Friends
+  sign-in to the web UI) still holds here; only the methods Dock calls and the
+  SendMessage change above were inspected.
+- Anything about September beyond its unchanged table: its DLL was not at
+  hand, so its Friends pins stay zero.
+
+Reproduce (no DLL execution):
+
+```
+python tools/check-client-layout.py PATH_TO_NEW_STEAMCLIENT64_DLL
+python tools/compare-client-wrappers.py PATH_TO_JANUARY_DLL PATH_TO_NEW_DLL
+```

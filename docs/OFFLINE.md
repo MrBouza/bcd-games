@@ -49,9 +49,11 @@ looked up, an offline request ends with 50, and nothing else changes.
 
 The three methods are pinned per client build like every other private call
 (`docs/CLIENT_LAYOUTS.md`): `IClientUser` slot 5 `GetLogonState`, 214
-`CanLogonOffline`, 215 `LogOnOffline`, identified by the method name and IPC
-function id each wrapper carries. Their wrappers take no argument (5, 214) and
-one bool (215) and return 32 bits.
+`CanLogonOffline`, 215 `LogOnOffline` (215 and 216 in the 202611 build, whose
+table has one method more ahead of them), identified by the method name and IPC
+function id each wrapper carries. Their wrappers take no argument
+(`GetLogonState`, `CanLogonOffline`) and one bool (`LogOnOffline`) and return
+32 bits.
 
 Not established by inspection: the meaning of `LogOnOffline`'s bool (Dock asks
 with `false` and, only on refusal, once with `true`, and reports which was

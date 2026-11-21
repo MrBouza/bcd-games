@@ -143,15 +143,19 @@ internal interfaces of the client library (`IClientEngine`, `IClientUser`, `ICli
 called by their position in the library's own method tables. That is fragile, so Dock is strict:
 
 - It drives only client builds listed in `src/client_layout.c`, identified by the SHA-256 of
-  `steamclient64.dll`. Two builds are listed (revisions 202601 and 202609).
+  `steamclient64.dll`. Three builds are listed (revisions 202601, 202609 and 202611). The
+  newest, Valve's client of 2026-11-13, has been inspected statically only: it has not been
+  run on a device yet.
 - Before each internal call it checks that the method table entry is exactly the address
   recorded for that build. A mismatch stops the run.
 - An unknown build **fails closed** with result 30 before any sign-in. Dock never guesses a
   layout.
 
 `docs/CLIENT_LAYOUTS.md` records where each build came from (Valve's update servers, with the
-manifest and archive hashes), that its Authenticode signature is Valve's, and how each method
-was identified. `tools/check-client-layout.py` re-checks a client file against the table.
+manifest and archive hashes), what was checked of its Authenticode signature, and how each
+method was identified. `tools/check-client-layout.py` re-checks a client file against the table,
+and `tools/compare-client-wrappers.py` compares the called methods of two builds. A few method
+slots are not the same in every build; those slot numbers are part of each build's entry.
 
 Only the shutdown call uses a public interface (`SteamClient021`, slot 23), checked against
 Valve's public Steamworks header.
@@ -281,8 +285,8 @@ While a launched game runs, Dock can list the account's friends and pass Join
 or Invite requests to Valve's client, so a player without Steam's overlay can
 still play with friends. It calls the client's own friends methods and sends
 messages through the client's own shared connection, all pinned per build like
-every other method (currently the January build only; other builds report
-`friends-available=0` and launch as before).
+every other method (the 202601 and 202611 builds; 202609 has no friends pins,
+reports `friends-available=0` and launches as before).
 
 Friends are **opt-in**: they run only when the app passes a status in
 `MADEIRA_DOCK_PERSONA_STATE` (1 Online, 3 Away, 7 Invisible; see **Status**).
@@ -381,7 +385,7 @@ off even with a status.
 | `src/session.c` | Sign-in, the wait for online state, the offline logon, the licence check. |
 | `src/launch.c` | Install-folder check, CEG request, discovery values, `LaunchApp`, the game-running loop. |
 | `src/auth.c` | The one-use sign-in transfer: parse, consume, clear. |
-| `src/client_layout.c` | The supported client builds and their method addresses. |
+| `src/client_layout.c` | The supported client builds, their method addresses and the slots that differ between them. |
 | `src/friends.c`, `src/friends_format.c` | Friends list feed and Join/Invite commands; the bounded file formats. |
 | `src/scm.c` | Wine's service manager and Valve's service installer. |
 | `src/probe.c`, `src/validation.c` | The bootstrap test and the pure decision functions the tests cover. |

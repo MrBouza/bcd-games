@@ -615,3 +615,43 @@ Checked on the host: `tools/check.sh` (all five suites, ASan and UBSan,
 including the new status and cap cases) and both cross-builds with `-Werror`.
 Not yet checked on a device or with live Steam: these changes have not been
 through a Friends session; `tools/check-client-layout.py` needs the Valve DLL.
+
+## Third client build, 202611 (2026-11-21)
+
+Valve's win64 client of 2026-11-13 (manifest 1794536281, `steamclient64.dll`
+SHA-256 `669fa08e…c985b`) is a third entry of `src/client_layout.c`, with all
+34 methods pinned, friends and the shared connection included. Provenance and
+the inspection are in `docs/CLIENT_LAYOUTS.md`, "202611".
+
+- **Slots are per build now, where they differ.** This build's `IClientUser`
+  table has a method inserted at slot 80, so `BIsSubscribedApp`,
+  `GetSubscribedApps`, `CanLogonOffline` and `LogOnOffline` are at 182, 183,
+  215 and 216 instead of 181, 182, 214 and 215. The layout carries those four
+  slots (`slot_subscribed`, `slot_subscriptions`, `slot_can_offline`,
+  `slot_logon_offline`); `src/session.c` checks and calls through them. The
+  two earlier entries carry the old numbers: their tables and the host's
+  behaviour on them are unchanged. Every other slot is the same in all three
+  builds and stays a constant at its call.
+- **Tools.** `tools/check-client-layout.py` now checks, for every IPC method,
+  the slot, the RVA, the method name, the IPC function ID and that Valve's
+  dispatcher handles that ID under the same name; the four accessors' bundle
+  fields against the bundle constructor; GetAPICallResult's forward; the three
+  callback sizes; the exports. `tools/compare-client-wrappers.py` (needs
+  llvm-objdump) finds the methods of another build by name and compares the
+  wrappers with a pinned build's: 33 of 34 identical against January, the
+  34th (GetAPICallResult) with reordered loads only.
+- **One difference found in Valve's code**: `SendMessage` on the shared
+  connection refuses service-method messages until the client is logged on
+  (`docs/CLIENT_LAYOUTS.md`); the Friends sign-in retries cover it.
+
+Checked on the host: `tools/check.sh` (all five suites, ASan and UBSan), both
+cross-builds with `-Werror`, `tools/check-client-layout.py` on the January and
+the new DLL with seven negative controls (wrong slots, swapped and shifted
+RVAs, an unknown DLL, a wrong ID, a wrong name, a wrong callback size), and
+`tools/check-privacy.py`. The September DLL was not at hand: its entry is
+unchanged and was not re-checked.
+
+**Not run anywhere**: no device, Wine or Windows session has used this build.
+Sign-in, licence, launch, custom executables, offline logon and friends on
+202611 all wait for a device run; until then treat it as the opt-in it is in
+Madeira's settings.
