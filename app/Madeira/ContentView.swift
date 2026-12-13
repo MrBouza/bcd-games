@@ -1781,6 +1781,14 @@ struct ContentView: View {
             if profile != nil { LibraryModel.shared.launchFailed() }
             return
         }
+        // MrBouza fork (2026-12-12): a Wine Linux test owns this app process (its JIT pool and debugger
+        // are gone); Wine iOS can start only after BCD is closed and opened again.
+        guard !ObeliskLinuxSession.shared.requiresRestart else {
+            logStore.log("Wine Linux ran in this session. Close BCD fully and open it again before starting a game.", level: .error)
+            LibraryModel.shared.launchFailed("Wine Linux ran in this session. Close BCD fully and open it again before starting a game.")
+            BCDStartingHost.hide()
+            return
+        }
         // madeira-bcd: every launch, the buttons and BCD Dock included (DeviceCapability.swift):
         // a GPU or CPU this build cannot run gets a message instead of a crash; A14 and later pass.
         if let refusal = DeviceCapability.launchRefusal(desktopEntry: profile?.desktop == true, dock: MadeiraDock.launchPending) {

@@ -6390,6 +6390,37 @@ jobs:
           MIN=$(plutil -extract MinimumOSVersion raw build-out/Madeira.xcarchive/Products/Applications/Madeira.app/Info.plist)
           python3 tools/check-availability-warnings.py --min "$MIN" build archive.log ntdll.log win32u.log
 
+      # MrBouza fork (2026-12-12): Obelisk's Linux engine (ObeliskCore.framework, DXMTNative.framework and the
+      # small Linux runtime obelisk-guestfiles), taken unchanged from Madeira 0.2.181-eac's published IPA, which
+      # ships them under GPL-3.0 with its source. Pinned by hash. The app offers Settings › Graphics ›
+      # Experimental › Wine Linux only when these are present (ObeliskLinuxBCD.swift). The package step below
+      # signs the two frameworks ad hoc with the rest of the app.
+      - name: Add Obelisk's Linux engine (MrBouza fork)
+        if: github.repository == 'MrBouza/bcd-games'
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP="build-out/Madeira.xcarchive/Products/Applications/Madeira.app"
+          IPA="$RUNNER_TEMP/madeira-0.2.181-eac.ipa"
+          OUT="$RUNNER_TEMP/obelisk-parts"
+          curl -fsSL --retry 3 -o "$IPA" https://github.com/User-8753102/madeira-linux/releases/download/0.2.181-eac/Madeira-0.2.181-eac.ipa
+          echo "b46e62f1ac455ec68706031b7d975332ec619bffd0c01c983453c71a7f1daf55  $IPA" | shasum -a 256 -c -
+          rm -rf "$OUT"; mkdir -p "$OUT"
+          unzip -q "$IPA" 'Payload/Madeira.app/Frameworks/ObeliskCore.framework/*' 'Payload/Madeira.app/Frameworks/DXMTNative.framework/*' \
+            'Payload/Madeira.app/obelisk-guestfiles/*' -d "$OUT"
+          SRC="$OUT/Payload/Madeira.app"
+          n=$(xcrun nm -gjU "$SRC/Frameworks/ObeliskCore.framework/ObeliskCore" | grep -c '^_md_obelisk_' || true)
+          [ "$n" -eq 29 ] || { echo "::error::ObeliskCore exports $n md_obelisk_ symbols, expected 29"; exit 1; }
+          mkdir -p "$APP/Frameworks"
+          for fw in ObeliskCore DXMTNative; do
+            rm -rf "$APP/Frameworks/$fw.framework"
+            ditto "$SRC/Frameworks/$fw.framework" "$APP/Frameworks/$fw.framework"
+            rm -rf "$APP/Frameworks/$fw.framework/_CodeSignature"
+          done
+          rm -rf "$APP/obelisk-guestfiles"
+          ditto "$SRC/obelisk-guestfiles" "$APP/obelisk-guestfiles"
+          echo "::notice::Obelisk Linux engine added: runtime $(cat "$APP/obelisk-guestfiles/runtime-id.txt" | cut -c1-12), $(du -sh "$APP/obelisk-guestfiles" | cut -f1) of guest files"
+
       - name: Package the BCD unsigned IPA
         run: python3 tools/ota-variants.py package build-out/Madeira.xcarchive/Products/Applications/Madeira.app build-out ${{ steps.bn.outputs.n }}
 
