@@ -27,7 +27,9 @@ jobs:
     # madeira-bcd: runs only in the owner's repository; a fork's run is skipped.
     # MrBouza fork (2026-12-12): also runs in MrBouza/bcd-games, for the Obelisk Linux engine port.
     if: github.repository == 'thebcd69/madeira-bcd' || github.repository == 'MrBouza/bcd-games'
-    runs-on: macos-15
+    # MrBouza fork (2026-12-12): BCD needs the iOS 27 SDK (BCDTVOutput.swift's scene accessory); macos-15 has Xcode 26.3 at most,
+    # and its run stopped at the screen orientation check. GitHub's Xcode 27 image.
+    runs-on: ${{ github.repository == 'MrBouza/bcd-games' && 'xcode-27' || 'macos-15' }}
     # contents: write only so the token can see DRAFT releases, which is where
     # the Metal Shader Converter installer is kept (drafts are not public).
     # Nothing in this job creates, edits or pushes anything.
