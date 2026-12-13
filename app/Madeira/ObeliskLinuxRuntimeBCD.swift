@@ -3,12 +3,12 @@
 // below is written for this file and adds symbolic links, long link names and file modes.
 //
 // Wine Linux, step 2: the Linux runtime the engine's games run in, downloaded on the device instead of
-// copied from a Mac. It is Zagrios's public Voile release v26.3.0-25 (GPL and other free licences, listed
-// in its licenses/ folder): its linux/root (a Debian userland, 1.4 GB unpacked) and linux/windows
-// (Neptune's d3d11, dxgi and d3d12 for the game's prefix). v26.3.0-25 is the release whose Neptune matches
-// the renderer inside Madeira 0.2.181-eac's ObeliskCore (built 16 Nov, between -25 of 9 Nov and -26 of
-// 19 Nov; Madeira saw -26's DLLs stop Rocket League on its first image). Pinned by size and SHA-256
-// (Voile's voile-feed.json).
+// copied from a Mac. As Madeira 0.2.183-eac (LinuxRuntimeInstaller.swift) does: Zagrios's public Voile
+// release v26.3.0-26 (GPL and other free licences, listed in its licenses/ folder), of which linux/root (the
+// Debian rootfs), linux/windows (Neptune's guest DLLs that match it), linux/wine (the release's Linux Wine,
+// with its 32-bit DLLs for WoW64), linux/guest (/opt/obelisk, which the rootfs's ld.so.preload names) and
+// runtime.json are kept. v26.3.0-26 is the release Madeira 0.2.183-eac's engine (Neptune 265be8a) was
+// built for. Pinned by size and SHA-256 (Madeira's pin, the same as Voile's voile-feed.json).
 
 import Foundation
 import Compression
@@ -16,12 +16,12 @@ import CryptoKit
 import SwiftUI
 
 enum ObeliskLinuxRuntimePin {
-    static let version = "v26.3.0-25"
-    static let url = URL(string: "https://github.com/Zagrios/Voile/releases/download/v26.3.0-25/voile-v26.3.0-25.tar.xz")!
-    static let size: Int64 = 505_893_964
-    static let sha256 = "7dc0785255779b0aefdbf22da4eea3a49665799ef7c8239fc6653b07b8ad9d6a"
+    static let version = "v26.3.0-26"
+    static let url = URL(string: "https://github.com/Zagrios/Voile/releases/download/v26.3.0-26/voile-v26.3.0-26.tar.xz")!
+    static let size: Int64 = 505_972_692
+    static let sha256 = "16f7b25a8e3c177c6b2ddded3babf7667273d9f7a7f03778bbfca5026a1a47d2"
     /// Free space asked for before the download: the archive, the unpacked root and some margin.
-    static let neededFree: Int64 = 3 * 1_073_741_824
+    static let neededFree: Int64 = 4 * 1_073_741_824
 }
 
 enum ObeliskLinuxRuntimeError: LocalizedError {
@@ -38,8 +38,18 @@ enum ObeliskLinuxRuntimeFiles {
     static var runtime: URL { support.appendingPathComponent("runtime", isDirectory: true) }
     static var root: URL { runtime.appendingPathComponent("root", isDirectory: true) }
     static var windows: URL { runtime.appendingPathComponent("windows", isDirectory: true) }
+    /// The release's own Linux Wine (with nptunix and the 32-bit DLLs), used in place of the Wine in the app.
+    static var wine: URL? {
+        let wine = runtime.appendingPathComponent("wine", isDirectory: true)
+        return FileManager.default.fileExists(atPath: wine.appendingPathComponent("bin/wineserver").path) ? wine : nil
+    }
+    /// /opt/obelisk of the runtime (linux/guest), which the rootfs's /etc/ld.so.preload names.
+    static var guest: URL? {
+        let guest = runtime.appendingPathComponent("guest", isDirectory: true)
+        return FileManager.default.fileExists(atPath: guest.path) ? guest : nil
+    }
     static var state: URL { runtime.appendingPathComponent("root.etat") }
-    static var versionFile: URL { runtime.appendingPathComponent("runtime.json") }
+    static var versionFile: URL { runtime.appendingPathComponent("bcd-runtime.json") }
 
     static var installed: Bool {
         ((try? String(contentsOf: state, encoding: .utf8)) ?? "").hasPrefix("complète")
@@ -74,26 +84,29 @@ enum ObeliskLinuxRuntimeFiles {
         let staging = support.appendingPathComponent("runtime.partial", isDirectory: true)
         if fm.fileExists(atPath: staging.path) { try fm.removeItem(at: staging) }
         try fm.createDirectory(at: staging, withIntermediateDirectories: true)
-        let unpackedGuess = 1_600_000_000.0
+        let unpackedGuess = 1_900_000_000.0
         let files = try ObeliskTarXZ.unpack(archive: archive, into: staging, select: { path in
-            // voile-<version>/linux/root/... -> root/..., voile-<version>/linux/windows/... -> windows/...
-            var parts = path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
-            guard parts.count >= 3, parts[1] == "linux", parts[2] == "root" || parts[2] == "windows" else { return nil }
-            parts.removeFirst(2)
-            return parts.joined(separator: "/")
+            // As Madeira's LinuxRuntimeInstaller.relativePath: voile-<version>/runtime.json -> runtime.json,
+            // voile-<version>/linux/{root,windows,wine,guest}/... -> {root,windows,wine,guest}/...
+            let parts = path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+            guard parts.count >= 2, parts[0].hasPrefix("voile-") else { return nil }
+            if parts.count == 2, parts[1] == "runtime.json" { return "runtime.json" }
+            guard parts.count >= 3, parts[1] == "linux", ["root", "windows", "wine", "guest"].contains(parts[2]) else { return nil }
+            return parts[2...].joined(separator: "/")
         }, progress: { bytes in progress(min(0.99, Double(bytes) / unpackedGuess)) })
         let root = staging.appendingPathComponent("root", isDirectory: true)
         guard fm.fileExists(atPath: root.appendingPathComponent("usr/bin").path),
-              fm.fileExists(atPath: staging.appendingPathComponent("windows/d3d11.dll").path) else {
-            throw ObeliskLinuxRuntimeError.message("The runtime archive did not hold a Linux root and Neptune's DLLs.")
+              fm.fileExists(atPath: staging.appendingPathComponent("windows/d3d11.dll").path),
+              fm.fileExists(atPath: staging.appendingPathComponent("wine/bin/wineserver").path) else {
+            throw ObeliskLinuxRuntimeError.message("The runtime archive did not hold a Linux root, Neptune's DLLs and Linux Wine.")
         }
         // Every folder a mount goes to must exist in the root (Obelisk's linux_engine.rs: Wine's CreateProcess lists them).
-        for folder in ["opt/wine", "opt/game", "opt/neptune", "home/user", "run/obelisk", "tmp"] {
+        for folder in ["opt/wine", "opt/game", "opt/obelisk", "home/user", "run/obelisk", "tmp"] {
             try fm.createDirectory(at: root.appendingPathComponent(folder, isDirectory: true), withIntermediateDirectories: true)
         }
         let json = try JSONSerialization.data(withJSONObject: ["version": ObeliskLinuxRuntimePin.version, "files": files,
                                                                "installed": Int(Date().timeIntervalSince1970)])
-        try json.write(to: staging.appendingPathComponent("runtime.json"))
+        try json.write(to: staging.appendingPathComponent("bcd-runtime.json"))
         if fm.fileExists(atPath: runtime.path) { try fm.removeItem(at: runtime) }
         try fm.moveItem(at: staging, to: runtime)
         try "complète \(ObeliskLinuxRuntimePin.version)\n".write(to: state, atomically: true, encoding: .utf8)
@@ -334,7 +347,7 @@ private struct ObeliskTarReader {
         guard !busy else { return }
         error = nil
         if let free = ObeliskLinuxRuntimeFiles.freeBytes(), free < ObeliskLinuxRuntimePin.neededFree {
-            error = String(format: "The Linux runtime needs about 3 GB free while it installs (2 GB once installed). %.1f GB is free.",
+            error = String(format: "The Linux runtime needs about 4 GB free while it installs (about 2.5 GB once installed). %.1f GB is free.",
                            Double(free) / 1_073_741_824)
             return
         }

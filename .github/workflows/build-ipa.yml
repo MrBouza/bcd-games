@@ -3569,7 +3569,7 @@ jobs:
       # would build the stub that draws nothing in any D3D12 game, so fail instead.
       # MrBouza fork (2026-12-13): the public repository has no app/Madeira/d3d12/libmetalirconverter.dylib (Apple's iOS
       # library, under Apple's agreement, app/Madeira/d3d12/NOTICE.txt). The fork takes the copy BCD's own release ships
-      # inside Madeira 0.2.181-eac's published IPA (signed there, so its hash differs from deps.sh's pre-signing pin;
+      # inside Madeira 0.2.183-eac's published IPA (signed there, so its hash differs from deps.sh's pre-signing pin;
       # the fork pins the shipped copy instead). The IPA stays in RUNNER_TEMP for the Obelisk step.
       - name: Metal Shader Converter's iOS library from a published IPA (MrBouza fork)
         if: github.repository == 'MrBouza/bcd-games'
@@ -3578,9 +3578,9 @@ jobs:
           set -euo pipefail
           LIB=app/Madeira/d3d12/libmetalirconverter.dylib
           if [ ! -f "$LIB" ]; then
-            IPA="$RUNNER_TEMP/madeira-0.2.181-eac.ipa"
-            [ -f "$IPA" ] || curl -fsSL --retry 3 -o "$IPA" https://github.com/User-8753102/madeira-linux/releases/download/0.2.181-eac/Madeira-0.2.181-eac.ipa
-            echo "b46e62f1ac455ec68706031b7d975332ec619bffd0c01c983453c71a7f1daf55  $IPA" | shasum -a 256 -c -
+            IPA="$RUNNER_TEMP/madeira-0.2.183-eac.ipa"
+            [ -f "$IPA" ] || curl -fsSL --retry 3 -o "$IPA" https://github.com/User-8753102/madeira-linux/releases/download/0.2.183-eac/Madeira-0.2.183-eac.ipa
+            echo "c39ed9209e2a38741cd11a91225f98624eadd6e3c2645052fbd087f61817a3f2  $IPA" | shasum -a 256 -c -
             unzip -p "$IPA" 'Payload/Madeira.app/d3d12/libmetalirconverter.dylib' > "$LIB"
           fi
           echo "0d1539d7158b3337607cef6702cdc228ec8ff4122f51d1f5643b72b6593516f1  $LIB" | shasum -a 256 -c -
@@ -7083,7 +7083,7 @@ jobs:
           python3 tools/check-availability-warnings.py --min "$MIN" build archive.log ntdll.log win32u.log
 
       # MrBouza fork (2026-12-12): Obelisk's Linux engine (ObeliskCore.framework, DXMTNative.framework and the
-      # small Linux runtime obelisk-guestfiles), taken unchanged from Madeira 0.2.181-eac's published IPA, which
+      # small Linux runtime obelisk-guestfiles), taken unchanged from Madeira 0.2.183-eac's published IPA (rebuildable from its obelisk/SOURCES.md), which
       # ships them under GPL-3.0 with its source. Pinned by hash. The app offers Settings › Graphics ›
       # Experimental › Wine Linux only when these are present (ObeliskLinuxBCD.swift). The package step below
       # signs the two frameworks ad hoc with the rest of the app.
@@ -7093,10 +7093,10 @@ jobs:
         run: |
           set -euo pipefail
           APP="build-out/Madeira.xcarchive/Products/Applications/Madeira.app"
-          IPA="$RUNNER_TEMP/madeira-0.2.181-eac.ipa"
+          IPA="$RUNNER_TEMP/madeira-0.2.183-eac.ipa"
           OUT="$RUNNER_TEMP/obelisk-parts"
-          [ -f "$IPA" ] || curl -fsSL --retry 3 -o "$IPA" https://github.com/User-8753102/madeira-linux/releases/download/0.2.181-eac/Madeira-0.2.181-eac.ipa
-          echo "b46e62f1ac455ec68706031b7d975332ec619bffd0c01c983453c71a7f1daf55  $IPA" | shasum -a 256 -c -
+          [ -f "$IPA" ] || curl -fsSL --retry 3 -o "$IPA" https://github.com/User-8753102/madeira-linux/releases/download/0.2.183-eac/Madeira-0.2.183-eac.ipa
+          echo "c39ed9209e2a38741cd11a91225f98624eadd6e3c2645052fbd087f61817a3f2  $IPA" | shasum -a 256 -c -
           rm -rf "$OUT"; mkdir -p "$OUT"
           unzip -q "$IPA" 'Payload/Madeira.app/Frameworks/ObeliskCore.framework/*' 'Payload/Madeira.app/Frameworks/DXMTNative.framework/*' \
             'Payload/Madeira.app/obelisk-guestfiles/*' -d "$OUT"

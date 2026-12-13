@@ -1,10 +1,10 @@
 // Portions copyright 2026 the Madeira and Obelisk contributors: code taken from
-// https://github.com/User-8753102/madeira-linux (0.2.181-eac, app/Madeira/ObeliskLinux.swift and
+// https://github.com/User-8753102/madeira-linux (0.2.181-eac and 0.2.183-eac, app/Madeira/ObeliskLinux.swift and
 // ObeliskLinuxDisplay.swift) under GPL-3.0-or-later and modified for a fork of BCD
 // (MrBouza/bcd-games) on 2026-12-12. Not the official BCD.
 //
 // Wine Linux in BCD: Obelisk's Linux engine (LKD, FEX and Linux Wine), from ObeliskCore.framework,
-// which the fork's build takes from Madeira 0.2.181-eac's IPA.
+// which the fork's build takes from Madeira 0.2.183-eac's IPA (sources: its obelisk/SOURCES.md).
 // Step 1: two probes ("Test Wine Linux": wine --version and cmd /c ver; "Notepad" through the WSD display),
 // with the small runtime bundled in the build (obelisk-guestfiles).
 // Step 2: an Epic game whose config says env.BCD_WINE_LINUX = 1 starts in the Linux engine, in the Linux
@@ -136,7 +136,7 @@ final class ObeliskLinuxSession: ObservableObject {
             // The image stays loaded for the life of the app, also after the session ends.
             self.handle = handle
             let version = try symbol("md_obelisk_abi_version", Version.self)
-            // Madeira 0.2.181-eac's core reports ABI 5.
+            // Madeira 0.2.181-eac's and 0.2.183-eac's cores report ABI 5.
             guard version() == 5 else { throw Failure.message("Unsupported Obelisk core ABI (\(version()), expected 5).") }
             arena = try symbol("md_obelisk_arena_open", Arena.self)
             run = try symbol("md_obelisk_run", Run.self)
@@ -373,7 +373,6 @@ final class ObeliskLinuxSession: ObservableObject {
     private static func stageText(_ stage: String, title: String) -> String {
         switch stage {
         case "prefix": return "Creating \(title)'s Linux prefix (first start only, about a minute)…"
-        case "neptune": return "Installing Neptune's Direct3D in the prefix…"
         case "game": return "Wine started \(title); waiting for its first frames…"
         default: return "Starting \(title)…"
         }
@@ -474,9 +473,9 @@ final class ObeliskLinuxSession: ObservableObject {
         return nil
     }
 
-    /// The guest script. Creates the game's Linux prefix on its first start (wineboot, as Obelisk does on the
-    /// Mac), puts Neptune's Direct3D in it, reads the arguments from a private file and deletes it, starts the
-    /// game, then waits for the app's stop request (a launcher may exit while the game runs).
+    /// The guest script, as Madeira 0.2.183-eac's: reads the arguments from a private file and deletes it,
+    /// creates the game's Linux prefix on its first start (wineboot, with Neptune's guest DLLs staged by the app),
+    /// starts the game, then waits for the app's stop request (a launcher may exit while the game runs).
     private static let launchScript = """
     #!/bin/sh
     set +x
@@ -484,29 +483,32 @@ final class ObeliskLinuxSession: ObservableObject {
     args_file=/home/user/.obelisk-args
     stop_file=/home/user/.obelisk-stop
     exe=$1
-    export HOME=/home/user USER=user LOGNAME=user LANG=en_US.UTF-8 PATH=/opt/wine/bin:/usr/bin:/bin
-    export WINEARCH=win64 WINEPREFIX=/home/user/prefix WINEDEBUG=-all
-    export WINEDLLOVERRIDES='mscoree,mshtml=;winemenubuilder.exe=d;d3d11,dxgi,d3d12=n'
-    export VTEST_SOCKET_NAME=/run/obelisk/vtest.sock NPT_DEBUG=force_vtest WSD_SOCKET=/run/obelisk/wsd.sock
-    export TZ=${TZ:-UTC}
-    if [ ! -f "$WINEPREFIX/system.reg" ]; then
-        echo "[linux-game] stage=prefix" >&2
-        /opt/wine/bin/wine wineboot --init
-        /opt/wine/bin/wineserver -w
-        [ -f "$WINEPREFIX/system.reg" ] || { echo "[linux-game] wineboot made no prefix" >&2; rm -f -- "$args_file"; exit 3; }
-    fi
-    echo "[linux-game] stage=neptune" >&2
-    sys32="$WINEPREFIX/drive_c/windows/system32"
-    for dll in d3d11.dll dxgi.dll d3d12.dll; do
-        cmp -s "/opt/neptune/$dll" "$sys32/$dll" || cp -f "/opt/neptune/$dll" "$sys32/$dll"
-    done
-    [ -f "$sys32/nptunix.dll" ] || cp -f /opt/wine/lib/wine/x86_64-windows/nptunix.dll "$sys32/nptunix.dll"
     [ -f "$args_file" ] || { echo "[linux-game] arguments missing" >&2; exit 2; }
     set --
     while IFS= read -r arg; do set -- "$@" "$arg"; done < "$args_file"
     rm -f -- "$args_file"
     [ ! -e "$args_file" ] || { echo "[linux-game] arguments not deleted" >&2; exit 2; }
     echo "[linux-game] $# arguments read and deleted" >&2
+    export USER=user LOGNAME=user LANG=en_US.UTF-8 WINEARCH=win64 WINEPREFIX=/home/user/prefix
+    export WINEDLLOVERRIDES='mscoree,mshtml=;winemenubuilder.exe=d;d3d11,dxgi,d3d12=n'
+    export VTEST_SOCKET_NAME=/run/obelisk/vtest.sock NPT_DEBUG=force_vtest WSD_SOCKET=/run/obelisk/wsd.sock
+    export TZ=${TZ:-CET-1CEST,M3.5.0,M10.5.0/3}
+    if [ ! -f "$WINEPREFIX/system.reg" ]; then
+        # First start of this game under Wine Linux: Wine makes its prefix, then Neptune's guest
+        # DLLs from the runtime (copied to the home by the app) replace Wine's own d3d11/dxgi/d3d12.
+        echo "[linux-game] stage=prefix" >&2
+        /opt/wine/bin/wine wineboot -i || { echo "[linux-game] wineboot failed" >&2; exit 3; }
+        /opt/wine/bin/wineserver -w
+        # The registry files can land after wineserver -w returns (seen on an iPhone, 29 Nov 2026).
+        n=0; while [ ! -f "$WINEPREFIX/system.reg" ] && [ $n -lt 60 ]; do sleep 1; n=$((n+1)); done
+        mkdir -p "$WINEPREFIX/drive_c/windows/system32"
+        for dll in /home/user/.obelisk-neptune/*.dll; do
+            [ -f "$dll" ] && cp -f "$dll" "$WINEPREFIX/drive_c/windows/system32/"
+        done
+        [ -f "$WINEPREFIX/system.reg" ] || { echo "[linux-game] prefix not created" >&2; exit 3; }
+        echo "complète créée par Wine $(date -u +%Y-%m-%dT%H:%M:%SZ)" > /home/user/prefix.etat
+        echo "[linux-game] prefix created" >&2
+    fi
     cd "$(dirname "$exe")"
     /opt/wine/bin/wineserver -p0
     /opt/wine/bin/wine "$exe" "$@" &
@@ -520,14 +522,19 @@ final class ObeliskLinuxSession: ObservableObject {
             echo "[linux-game] launcher ended, status $status; waiting for the stop request" >&2
         fi
         if [ -e "$stop_file" ]; then /opt/wine/bin/wineserver -k; break; fi
-        sleep 5
+        sleep 1
     done
     exit "${status:-0}"
     """
 
-    /// Wine from the bundle (the build Madeira ran Rocket League with), copied once to Application Support.
+    /// The runtime's own Linux Wine (Voile v26.3.0-26: linux/wine, with the 32-bit DLLs WoW64 needs and the nptunix
+    /// that matches linux/windows), as Madeira 0.2.183-eac uses; else the Wine bundled in the app, copied once.
     private static func prepareWine() throws -> URL {
         let fm = FileManager.default
+        if let wine = ObeliskLinuxRuntimeFiles.wine {
+            LogStore.shared.log("[obelisk-linux] Wine from the runtime: \(wine.path)")
+            return wine
+        }
         guard let source = Bundle.main.url(forResource: "obelisk-guestfiles", withExtension: nil),
               let version = try? String(contentsOf: source.appendingPathComponent("runtime-id.txt"), encoding: .utf8) else {
             throw Failure.message("The Linux guest runtime is missing from this build.")
@@ -548,6 +555,33 @@ final class ObeliskLinuxSession: ObservableObject {
             try version.write(to: stamp, atomically: true, encoding: .utf8)
         }
         return wine
+    }
+
+    /// Madeira 0.2.183-eac's stageNeptuneFrontends: the runtime's Neptune DLLs, for the launch script to put in a new prefix.
+    private static func stageNeptuneFrontends(in home: URL) throws {
+        let fm = FileManager.default
+        let source = ObeliskLinuxRuntimeFiles.windows
+        let staged = home.appendingPathComponent(".obelisk-neptune", isDirectory: true)
+        try? fm.removeItem(at: staged)
+        try fm.createDirectory(at: staged, withIntermediateDirectories: true)
+        for name in (try? fm.contentsOfDirectory(atPath: source.path)) ?? [] where name.lowercased().hasSuffix(".dll") {
+            try fm.copyItem(at: source.appendingPathComponent(name), to: staged.appendingPathComponent(name))
+        }
+    }
+
+    /// Madeira 0.2.183-eac's installNeptuneFrontends: the runtime's unmodified copies replace those of an existing prefix.
+    private static func installNeptuneFrontends(into prefix: URL) throws {
+        let fm = FileManager.default
+        let source = ObeliskLinuxRuntimeFiles.windows
+        guard let names = try? fm.contentsOfDirectory(atPath: source.path) else { return }
+        let system32 = prefix.appendingPathComponent("drive_c/windows/system32", isDirectory: true)
+        for name in names where name.lowercased().hasSuffix(".dll") {
+            let from = source.appendingPathComponent(name), to = system32.appendingPathComponent(name)
+            if fm.contentsEqual(atPath: from.path, andPath: to.path) { continue }
+            if fm.fileExists(atPath: to.path) { try fm.removeItem(at: to) }
+            try fm.copyItem(at: from, to: to)
+            LogStore.shared.log("[obelisk-linux] Neptune frontend \(name) installed from the runtime")
+        }
     }
 
     /// Writes the guest arguments to a 0600 file created exclusively; the guest script deletes it.
@@ -660,6 +694,16 @@ final class ObeliskLinuxSession: ObservableObject {
                 let fm = FileManager.default
                 let home = Self.gameHome(game.key)
                 try fm.createDirectory(at: home, withIntermediateDirectories: true)
+                // Neptune's guest DLLs must match the runtime's nptunix and the core's render server (Madeira, 22 Nov:
+                // -26 DLLs against a -25 stack stopped Rocket League on its first image). An existing prefix gets the
+                // runtime's copies now; a new one gets them from the launch script, staged here.
+                let prefix = home.appendingPathComponent("prefix", isDirectory: true)
+                if fm.fileExists(atPath: prefix.appendingPathComponent("system.reg").path) {
+                    try Self.installNeptuneFrontends(into: prefix)
+                } else {
+                    try Self.stageNeptuneFrontends(in: home)
+                    LogStore.shared.log("[obelisk-linux] no Linux prefix for \(game.key) yet: Wine makes one on this start")
+                }
                 let wine = try Self.prepareWine()
                 let script = home.appendingPathComponent(".obelisk-launch")
                 try? fm.removeItem(at: script)
@@ -675,14 +719,18 @@ final class ObeliskLinuxSession: ObservableObject {
                         self.refreshOutput()
                     }
                 }
-                let neptune = ObeliskLinuxRuntimeFiles.windows
-                for path in [wine.path, home.path, game.folder.path, socketDirectory, neptune.path] where path.contains(";") || path.contains("=") {
+                let guest = ObeliskLinuxRuntimeFiles.guest
+                for path in [wine.path, home.path, game.folder.path, socketDirectory] + (guest.map { [$0.path] } ?? [])
+                where path.contains(";") || path.contains("=") {
                     throw Failure.message("A Linux mount path contains a separator: \(path)")
                 }
+                let guestBind = guest.map { ";/opt/obelisk=\($0.path):ro" } ?? ""
                 setenv("FEXDARWIN_BIND", "/opt/wine=\(wine.path):ro;/home/user=\(home.path);/opt/game=\(game.folder.path):ro;"
-                       + "/opt/neptune=\(neptune.path):ro;/run/obelisk=\(socketDirectory)", 1)
+                       + "/run/obelisk=\(socketDirectory)\(guestBind)", 1)
                 Self.applyGameEnvironment()
                 setenv("FEXDARWIN_TRACE", "0", 1)
+                // As Madeira 0.2.183-eac: the arena is one region, never a split pool.
+                StikJITHelper.contiguousOnly = true
                 try Self.openArena(loaded, megabytes: game.arenaMB)
                 // Madeira, 16 Nov: 192 MiB per code buffer; 384 MiB no longer fitted in a fragmented arena.
                 loaded.setCodeCacheMax(192 << 20)
@@ -803,7 +851,7 @@ struct ObeliskLinuxDiagnosticsView: View {
             } header: {
                 Text("For games")
             } footer: {
-                Text("Voile \(ObeliskLinuxRuntimePin.version) from Zagrios's GitHub: a Debian Linux system and Neptune's Direct3D, about 2 GB once installed. Keep BCD open while it downloads and unpacks.")
+                Text("Voile \(ObeliskLinuxRuntimePin.version) from Zagrios's GitHub: a Debian Linux system, its Linux Wine and Neptune's Direct3D, about 2.5 GB once installed. Keep BCD open while it downloads and unpacks.")
             }
             Section {
                 Button("Test Wine Linux") { session.start() }
