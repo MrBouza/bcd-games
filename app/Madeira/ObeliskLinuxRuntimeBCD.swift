@@ -92,7 +92,7 @@ enum ObeliskLinuxRuntimeFiles {
             try fm.createDirectory(at: root.appendingPathComponent(folder, isDirectory: true), withIntermediateDirectories: true)
         }
         let json = try JSONSerialization.data(withJSONObject: ["version": ObeliskLinuxRuntimePin.version, "files": files,
-                                                               "installed": ISO8601DateFormatter().string(from: Date())])
+                                                               "installed": Int(Date().timeIntervalSince1970)])
         try json.write(to: staging.appendingPathComponent("runtime.json"))
         if fm.fileExists(atPath: runtime.path) { try fm.removeItem(at: runtime) }
         try fm.moveItem(at: staging, to: runtime)

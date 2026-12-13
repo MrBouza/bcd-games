@@ -1569,20 +1569,6 @@ struct ContentView: View {
     /// applies the entry's launch profile and runs the same full sequence as the
     /// developer interface's buttons.
     private func launchLibraryEntry(_ entry: LibraryEntry) {
-        // MrBouza fork (2026-12-12): an Epic game whose config says env.BCD_WINE_LINUX = 1 runs in Obelisk's Linux engine
-        // (ObeliskLinuxBCD.swift), JIT first. Every other game takes the path below, unchanged.
-        if ObeliskLinuxEpicRoute.wants(entry) {
-            guard ObeliskLinuxSession.bundled else { library.error = "This build has no Wine Linux engine. Remove env.BCD_WINE_LINUX from the game's config."; return }
-            guard !ObeliskLinuxSession.shared.requiresRestart else {
-                library.error = "Wine Linux already ran in this session. Close BCD fully and open it again, then press Play."; return
-            }
-            guard LibraryModel.sessionsThisRun == 0, !StikJITHelper.poolTaken else {
-                library.error = "A game already ran in this session. Close BCD fully and open it again, then start this game first."; return
-            }
-            guard jitReadyForLaunch(entry: entry.id, then: { launchLibraryEntry(entry) }) else { return }
-            ObeliskLinuxEpicRoute.play(entry) { message in library.error = message }
-            return
-        }
         // Round 660 (M140, owner 2026-11-15): a game whose earlier session ended unclean and whose verdict is still being written waits for
         // it first, off the main thread and at most 5 s, then comes back here once (AutoTune.holdPlayForVerdict); any other Play goes on.
         let spinner: (Bool) -> Void = { on in   // the Play button's spinner; the JIT step after the wait sets it again when JIT is off
@@ -1604,6 +1590,20 @@ struct ContentView: View {
         // madeira-bcd: what this device's GPU or CPU cannot run is refused here, before JIT is
         // asked for (DeviceCapability.swift); A14 and later devices always pass.
         if let refusal = DeviceCapability.libraryRefusal(entry) { library.error = refusal; return }
+        // MrBouza fork (2026-12-12): an Epic game whose config says env.BCD_WINE_LINUX = 1 runs in Obelisk's Linux engine
+        // (ObeliskLinuxBCD.swift), JIT first. Every other game takes the path below, unchanged.
+        if ObeliskLinuxEpicRoute.wants(entry) {
+            guard ObeliskLinuxSession.bundled else { library.error = "This build has no Wine Linux engine. Remove env.BCD_WINE_LINUX from the game's config."; return }
+            guard !ObeliskLinuxSession.shared.requiresRestart else {
+                library.error = "Wine Linux already ran in this session. Close BCD fully and open it again, then press Play."; return
+            }
+            guard LibraryModel.sessionsThisRun == 0, !StikJITHelper.poolTaken else {
+                library.error = "A game already ran in this session. Close BCD fully and open it again, then start this game first."; return
+            }
+            guard jitReadyForLaunch(entry: entry.id, then: { launchLibraryEntry(entry) }) else { return }
+            ObeliskLinuxEpicRoute.play(entry) { message in library.error = message }
+            return
+        }
         // madeira-bcd: a game seen for the first time starts with Madeira's recommended
         // settings (GameRecommendationsApply.swift).
         var entry = entry
