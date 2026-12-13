@@ -3567,6 +3567,26 @@ jobs:
       # (Apple's agreement, app/Madeira/d3d12/NOTICE.txt); build/madeira-d3d12/deps.sh
       # checks both against their pinned hashes. A missing or mismatched converter
       # would build the stub that draws nothing in any D3D12 game, so fail instead.
+      # MrBouza fork (2026-12-13): the public repository has no app/Madeira/d3d12/libmetalirconverter.dylib (Apple's iOS
+      # library, under Apple's agreement, app/Madeira/d3d12/NOTICE.txt). The fork takes the copy BCD's own release ships
+      # inside Madeira 0.2.181-eac's published IPA (signed there, so its hash differs from deps.sh's pre-signing pin;
+      # the fork pins the shipped copy instead). The IPA stays in RUNNER_TEMP for the Obelisk step.
+      - name: Metal Shader Converter's iOS library from a published IPA (MrBouza fork)
+        if: github.repository == 'MrBouza/bcd-games'
+        shell: bash
+        run: |
+          set -euo pipefail
+          LIB=app/Madeira/d3d12/libmetalirconverter.dylib
+          if [ ! -f "$LIB" ]; then
+            IPA="$RUNNER_TEMP/madeira-0.2.181-eac.ipa"
+            [ -f "$IPA" ] || curl -fsSL --retry 3 -o "$IPA" https://github.com/User-8753102/madeira-linux/releases/download/0.2.181-eac/Madeira-0.2.181-eac.ipa
+            echo "b46e62f1ac455ec68706031b7d975332ec619bffd0c01c983453c71a7f1daf55  $IPA" | shasum -a 256 -c -
+            unzip -p "$IPA" 'Payload/Madeira.app/d3d12/libmetalirconverter.dylib' > "$LIB"
+          fi
+          echo "0d1539d7158b3337607cef6702cdc228ec8ff4122f51d1f5643b72b6593516f1  $LIB" | shasum -a 256 -c -
+          sed -i '' 's/local ios_lib_sha="073f903be98e973ff38f4d79f2c48d61ef938754a77b1caedda79c9f05a068c2"/local ios_lib_sha="0d1539d7158b3337607cef6702cdc228ec8ff4122f51d1f5643b72b6593516f1"/' build/madeira-d3d12/deps.sh
+          grep -q 0d1539d7158b3337607cef6702cdc228ec8ff4122f51d1f5643b72b6593516f1 build/madeira-d3d12/deps.sh
+
       - name: Locate Metal Shader Converter headers
         shell: bash
         run: |
@@ -7075,7 +7095,7 @@ jobs:
           APP="build-out/Madeira.xcarchive/Products/Applications/Madeira.app"
           IPA="$RUNNER_TEMP/madeira-0.2.181-eac.ipa"
           OUT="$RUNNER_TEMP/obelisk-parts"
-          curl -fsSL --retry 3 -o "$IPA" https://github.com/User-8753102/madeira-linux/releases/download/0.2.181-eac/Madeira-0.2.181-eac.ipa
+          [ -f "$IPA" ] || curl -fsSL --retry 3 -o "$IPA" https://github.com/User-8753102/madeira-linux/releases/download/0.2.181-eac/Madeira-0.2.181-eac.ipa
           echo "b46e62f1ac455ec68706031b7d975332ec619bffd0c01c983453c71a7f1daf55  $IPA" | shasum -a 256 -c -
           rm -rf "$OUT"; mkdir -p "$OUT"
           unzip -q "$IPA" 'Payload/Madeira.app/Frameworks/ObeliskCore.framework/*' 'Payload/Madeira.app/Frameworks/DXMTNative.framework/*' \
