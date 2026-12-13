@@ -13,7 +13,10 @@ struct MadeiraApp: App {
 
     init() {
         // MrBouza fork: Settings › Graphics › Experimental offers Wine Linux when this build carries its engine.
-        if ObeliskLinuxSession.bundled { BCDForkHooks.wineLinux = { ObeliskLinuxSession.presentDiagnostics() } }
+        if ObeliskLinuxSession.bundled {
+            BCDForkHooks.wineLinux = { ObeliskLinuxSession.presentDiagnostics() }
+            BCDEpicRules.allowsLinuxEasyAntiCheat = true
+        }
         // madeira-bcd: the Metal Performance HUD's performance insights (the
         // notes that stack up left of its panel: shader compiles, similar render
         // passes, blit encoders) cover the game. Off unless bcd.cfg says

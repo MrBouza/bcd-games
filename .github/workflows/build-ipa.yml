@@ -6125,6 +6125,25 @@ jobs:
 
       # Round 624 (agent E2 S3): the step that builds the opt-in DLLs may fail without failing the build; a DLL a game list or an
       # auto-tune rule names in env.MADEIRA_OPTIN_DLLS (Glyphica's kernelbase-optin.dll, build 624) must not go missing silently.
+      # MrBouza fork (2026-12-13): on GitHub's Xcode 27 image some opt-in builds above (continue-on-error) leave their DLL out
+      # (dxcompiler-optin.dll, opengl32-optin.dll in run #8). The fork fills any opt-in DLL still missing from the same
+      # version's published IPA (BCD 0.1.1009, pinned by SHA-256): Windows DLLs, which signing leaves byte for byte.
+      - name: Opt-in DLLs missing here, from BCD 0.1.1009's published IPA (MrBouza fork)
+        if: github.repository == 'MrBouza/bcd-games'
+        shell: bash
+        run: |
+          set -euo pipefail
+          DIR=app/Madeira/arm64ec-windows
+          IPA="$RUNNER_TEMP/bcd-0.1.1009.ipa"
+          [ -f "$IPA" ] || curl -fsSL --retry 3 -o "$IPA" https://github.com/thebcd69/bcd-games/releases/download/v0.1.1009/BCD.ipa
+          echo "15e19fe2bcb64c94526044d477da19e7a68574754cf6ffaebe6e4ec0d0a11f76  $IPA" | shasum -a 256 -c -
+          added=0
+          for f in $(unzip -Z1 "$IPA" | grep -E '^Payload/Madeira\.app/arm64ec-windows/[^/]+-optin\.dll$'); do
+            name=$(basename "$f")
+            if [ ! -f "$DIR/$name" ]; then unzip -p "$IPA" "$f" > "$DIR/$name"; echo "::notice::$name taken from BCD 0.1.1009's IPA"; added=$((added+1)); fi
+          done
+          echo "$added opt-in DLL(s) filled from the published IPA"
+
       - name: Verify the opt-in DLLs the lists and rules name
         run: python3 tools/check-optin-dlls-shipped.py app/Madeira/arm64ec-windows
 
