@@ -654,9 +654,8 @@ final class ObeliskLinuxSession: ObservableObject {
         }
         UIApplication.shared.isIdleTimerDisabled = true
         presentGame()
-        var arguments = game.arguments
+        let arguments = game.arguments
         DispatchQueue.global(qos: .userInitiated).async {
-            defer { for i in arguments.indices { arguments[i] = "" } }
             do {
                 let fm = FileManager.default
                 let home = Self.gameHome(game.key)
@@ -932,7 +931,7 @@ struct ObeliskLinuxDesktopView: View {
         guard epic.signedIn else { failed("Sign in to Epic Games in BCD first: Wine Linux starts the game signed in."); return }
         let program = programs[record.app] ?? record.launchPath.replacingOccurrences(of: "\\", with: "/")
         let size = entry.resolution.split(separator: "x").compactMap { Int($0) }
-        var game = ObeliskLinuxGame(key: record.app, title: record.title, folder: folder, program: program, arguments: [],
+        let game = ObeliskLinuxGame(key: record.app, title: record.title, folder: folder, program: program, arguments: [],
                                     width: size.count == 2 ? size[0] : 1280, height: size.count == 2 ? size[1] : 720, arenaMB: 768)
         if let problem = ObeliskLinuxSession.missing(for: game) { failed(problem); return }
         LogStore.shared.log("[obelisk-linux] play \(record.app) program=\(program)")
@@ -967,9 +966,9 @@ struct ObeliskLinuxDesktopView: View {
                     let at = epicSet.firstIndex(of: "-EpicPortal") ?? epicSet.endIndex
                     epicSet.insert("-epicovt=" + tokenPath, at: at)
                 }
-                game.arguments = own + epicSet
-                ObeliskLinuxSession.shared.startGame(game)
-                game.arguments = []
+                var launch = game
+                launch.arguments = own + epicSet
+                ObeliskLinuxSession.shared.startGame(launch)
                 if !ObeliskLinuxSession.shared.running {
                     ObeliskLinuxSession.removeGameArguments()
                     failed(ObeliskLinuxSession.shared.status)

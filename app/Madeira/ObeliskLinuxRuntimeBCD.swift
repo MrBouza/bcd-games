@@ -228,7 +228,7 @@ private struct ObeliskTarReader {
         zeroBlocks = 0
         let size = try octal(124, 12)
         let type = header[156]
-        let mode = mode_t(try octal(100, 8) & 0o7777)
+        let mode = try mode_t(octal(100, 8) & 0o7777)
         var name = field(0, 100)
         var link = field(157, 100)
         if Array(header[257..<263]) == Array("ustar\0".utf8) || Array(header[257..<263]) == Array("ustar ".utf8) {
