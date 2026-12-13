@@ -3,12 +3,13 @@
 // below is written for this file and adds symbolic links, long link names and file modes.
 //
 // Wine Linux, step 2: the Linux runtime the engine's games run in, downloaded on the device instead of
-// copied from a Mac. As Madeira 0.2.183-eac (LinuxRuntimeInstaller.swift) does: Zagrios's public Voile
-// release v26.3.0-26 (GPL and other free licences, listed in its licenses/ folder), of which linux/root (the
+// copied from a Mac. As Madeira (LinuxRuntimeInstaller.swift, Twenty's kit of 13 Dec) does: Zagrios's public Voile
+// release v26.3.0-27 (GPL and other free licences, listed in its licenses/ folder), of which linux/root (the
 // Debian rootfs), linux/windows (Neptune's guest DLLs that match it), linux/wine (the release's Linux Wine,
 // with its 32-bit DLLs for WoW64), linux/guest (/opt/obelisk, which the rootfs's ld.so.preload names) and
-// runtime.json are kept. v26.3.0-26 is the release Madeira 0.2.183-eac's engine (Neptune 265be8a) was
-// built for. Pinned by size and SHA-256 (Madeira's pin, the same as Voile's voile-feed.json).
+// runtime.json are kept. v26.3.0-27 is the release the kit's engine (third-party/obelisk-engine, Neptune 8dbe6c0)
+// was built for: engine and runtime change together (-27's render ring differs from -26's). Pinned by size and
+// SHA-256 (the kit's runtime/linux-runtime.json).
 
 import Foundation
 import Compression
@@ -16,10 +17,10 @@ import CryptoKit
 import SwiftUI
 
 enum ObeliskLinuxRuntimePin {
-    static let version = "v26.3.0-26"
-    static let url = URL(string: "https://github.com/Zagrios/Voile/releases/download/v26.3.0-26/voile-v26.3.0-26.tar.xz")!
-    static let size: Int64 = 505_972_692
-    static let sha256 = "16f7b25a8e3c177c6b2ddded3babf7667273d9f7a7f03778bbfca5026a1a47d2"
+    static let version = "v26.3.0-27"
+    static let url = URL(string: "https://github.com/Zagrios/Voile/releases/download/v26.3.0-27/voile-v26.3.0-27.tar.xz")!
+    static let size: Int64 = 507_233_472
+    static let sha256 = "0af43dc4b6ae310e3007ca34af5cc0816bd0db5a454eece8b2cc6451146f66af"
     /// Free space asked for before the download: the archive, the unpacked root and some margin.
     static let neededFree: Int64 = 4 * 1_073_741_824
 }
@@ -51,12 +52,16 @@ enum ObeliskLinuxRuntimeFiles {
     static var state: URL { runtime.appendingPathComponent("root.etat") }
     static var versionFile: URL { runtime.appendingPathComponent("bcd-runtime.json") }
 
-    static var installed: Bool {
+    /// Unpacked completely, whatever its release.
+    static var unpacked: Bool {
         ((try? String(contentsOf: state, encoding: .utf8)) ?? "").hasPrefix("complète")
             && FileManager.default.fileExists(atPath: windows.appendingPathComponent("d3d11.dll").path)
     }
+    /// Unpacked and of the release this build's engine was made for (an older one, say -26 from an earlier build of
+    /// this fork, does not count: its Neptune DLLs do not match the -27 engine's render server).
+    static var installed: Bool { unpacked && installedVersion == ObeliskLinuxRuntimePin.version }
     static var installedVersion: String? {
-        guard installed, let data = try? Data(contentsOf: versionFile),
+        guard unpacked, let data = try? Data(contentsOf: versionFile),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
         return object["version"] as? String
     }
@@ -332,12 +337,13 @@ private struct ObeliskTarReader {
     var busy: Bool { phase != .idle }
     var statusText: String {
         switch phase {
-        case .downloading(let f): return String(format: "Downloading %.0f %% of 506 MB…", f * 100)
+        case .downloading(let f): return String(format: "Downloading %.0f %% of 507 MB…", f * 100)
         case .verifying: return "Checking the download…"
         case .installing(let f): return String(format: "Unpacking %.0f %%…", f * 100)
         case .idle:
-            if let version = ObeliskLinuxRuntimeFiles.installedVersion { return "Installed (\(version))" }
-            return installed ? "Installed" : "Not installed"
+            if installed { return "Installed (\(ObeliskLinuxRuntimePin.version))" }
+            if let old = ObeliskLinuxRuntimeFiles.installedVersion { return "\(old) installed: this build needs \(ObeliskLinuxRuntimePin.version)" }
+            return "Not installed"
         }
     }
 

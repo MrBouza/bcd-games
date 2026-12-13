@@ -7117,20 +7117,23 @@ jobs:
           [ -f "$IPA" ] || curl -fsSL --retry 3 -o "$IPA" https://github.com/User-8753102/madeira-linux/releases/download/0.2.183-eac/Madeira-0.2.183-eac.ipa
           echo "c39ed9209e2a38741cd11a91225f98624eadd6e3c2645052fbd087f61817a3f2  $IPA" | shasum -a 256 -c -
           rm -rf "$OUT"; mkdir -p "$OUT"
-          unzip -q "$IPA" 'Payload/Madeira.app/Frameworks/ObeliskCore.framework/*' 'Payload/Madeira.app/Frameworks/DXMTNative.framework/*' \
-            'Payload/Madeira.app/obelisk-guestfiles/*' -d "$OUT"
+          unzip -q "$IPA" 'Payload/Madeira.app/obelisk-guestfiles/*' -d "$OUT"
           SRC="$OUT/Payload/Madeira.app"
-          n=$(xcrun nm -gjU "$SRC/Frameworks/ObeliskCore.framework/ObeliskCore" | grep -c '^_md_obelisk_' || true)
-          [ "$n" -eq 29 ] || { echo "::error::ObeliskCore exports $n md_obelisk_ symbols, expected 29"; exit 1; }
+          # The engine itself: Twenty's 13 Dec kit (built for Voile v26.3.0-27), committed in third-party/obelisk-engine.
+          # Only the bundled guest files (the diagnostics' small runtime) still come from the 0.2.183-eac IPA.
+          ENG=third-party/obelisk-engine
+          (cd "$ENG" && shasum -a 256 -c SHA256SUMS)
+          n=$(xcrun nm -gjU "$ENG/ObeliskCore.framework/ObeliskCore" | grep -c '^_md_obelisk_' || true)
+          [ "$n" -eq 29 ] || { echo "::error::the kit's ObeliskCore exports $n md_obelisk_ symbols, expected 29"; exit 1; }
           mkdir -p "$APP/Frameworks"
           for fw in ObeliskCore DXMTNative; do
             rm -rf "$APP/Frameworks/$fw.framework"
-            ditto "$SRC/Frameworks/$fw.framework" "$APP/Frameworks/$fw.framework"
+            ditto "$ENG/$fw.framework" "$APP/Frameworks/$fw.framework"
             rm -rf "$APP/Frameworks/$fw.framework/_CodeSignature"
           done
           rm -rf "$APP/obelisk-guestfiles"
           ditto "$SRC/obelisk-guestfiles" "$APP/obelisk-guestfiles"
-          echo "::notice::Obelisk Linux engine added: runtime $(cat "$APP/obelisk-guestfiles/runtime-id.txt" | cut -c1-12), $(du -sh "$APP/obelisk-guestfiles" | cut -f1) of guest files"
+          echo "::notice::Obelisk Linux engine (Twenty kit, for Voile v26.3.0-27) added: guest runtime $(cat "$APP/obelisk-guestfiles/runtime-id.txt" | cut -c1-12), $(du -sh "$APP/obelisk-guestfiles" | cut -f1) of guest files"
 
       - name: Package the BCD unsigned IPA
         run: python3 tools/ota-variants.py package build-out/Madeira.xcarchive/Products/Applications/Madeira.app build-out ${{ steps.bn.outputs.n }}

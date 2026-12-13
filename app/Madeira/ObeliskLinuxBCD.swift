@@ -4,7 +4,7 @@
 // (MrBouza/bcd-games) on 2026-12-12. Not the official BCD.
 //
 // Wine Linux in BCD: Obelisk's Linux engine (LKD, FEX and Linux Wine), from ObeliskCore.framework,
-// which the fork's build takes from Madeira 0.2.183-eac's IPA (sources: its obelisk/SOURCES.md).
+// which the fork commits from Twenty's porting kit of 13 Dec 2026 (third-party/obelisk-engine; sources: its DEPENDENCIES.md).
 // Step 1: two probes ("Test Wine Linux": wine --version and cmd /c ver; "Notepad" through the WSD display),
 // with the small runtime bundled in the build (obelisk-guestfiles).
 // Step 2: an Epic game whose config says env.BCD_WINE_LINUX = 1 starts in the Linux engine, in the Linux
@@ -136,7 +136,7 @@ final class ObeliskLinuxSession: ObservableObject {
             // The image stays loaded for the life of the app, also after the session ends.
             self.handle = handle
             let version = try symbol("md_obelisk_abi_version", Version.self)
-            // Madeira 0.2.181-eac's and 0.2.183-eac's cores report ABI 5.
+            // Madeira 0.2.181-eac's and 0.2.183-eac's cores, and the kit's (for Voile -27), report ABI 5.
             guard version() == 5 else { throw Failure.message("Unsupported Obelisk core ABI (\(version()), expected 5).") }
             arena = try symbol("md_obelisk_arena_open", Arena.self)
             run = try symbol("md_obelisk_run", Run.self)
@@ -467,6 +467,9 @@ final class ObeliskLinuxSession: ObservableObject {
         if !fm.fileExists(atPath: game.folder.appendingPathComponent(game.program).path) {
             return "\(game.program) is missing from \(game.title)'s folder."
         }
+        if !ObeliskLinuxRuntimeFiles.installed, let old = ObeliskLinuxRuntimeFiles.installedVersion {
+            return "The Linux runtime is \(old); this build's engine needs \(ObeliskLinuxRuntimePin.version). Install it again in Settings › Graphics › Experimental › Wine Linux (Obelisk engine)."
+        }
         if !ObeliskLinuxRuntimeFiles.installed {
             return "The Linux runtime is not installed. Install it in Settings › Graphics › Experimental › Wine Linux (Obelisk engine)."
         }
@@ -527,7 +530,7 @@ final class ObeliskLinuxSession: ObservableObject {
     exit "${status:-0}"
     """
 
-    /// The runtime's own Linux Wine (Voile v26.3.0-26: linux/wine, with the 32-bit DLLs WoW64 needs and the nptunix
+    /// The runtime's own Linux Wine (Voile v26.3.0-27: linux/wine, with the 32-bit DLLs WoW64 needs and the nptunix
     /// that matches linux/windows), as Madeira 0.2.183-eac uses; else the Wine bundled in the app, copied once.
     private static func prepareWine() throws -> URL {
         let fm = FileManager.default
@@ -842,9 +845,9 @@ struct ObeliskLinuxDiagnosticsView: View {
                 if case .installing(let f) = runtime.phase { ProgressView(value: f) }
                 if let error = runtime.error { Text(error).font(.footnote).foregroundStyle(.red) }
                 if !runtime.busy {
-                    Button(runtime.installed ? "Install again" : "Download and install (506 MB)") { runtime.install() }
+                    Button(runtime.installed ? "Install again" : "Download and install (507 MB)") { runtime.install() }
                         .disabled(session.running)
-                    if runtime.installed {
+                    if runtime.installed || ObeliskLinuxRuntimeFiles.unpacked {
                         Button("Remove the runtime", role: .destructive) { confirmRemove = true }.disabled(session.running)
                     }
                 }
