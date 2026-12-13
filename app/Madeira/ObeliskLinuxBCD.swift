@@ -562,11 +562,32 @@ final class ObeliskLinuxSession: ObservableObject {
         guard written == data.count else { try? FileManager.default.removeItem(at: url); throw Failure.message("The guest arguments were not fully written.") }
     }
 
-    /// Deletes any guest arguments file left behind (it can hold a one-use Epic code).
+    /// Deletes any guest arguments file and ownership token left behind (they can hold a one-use Epic code or a token).
     static func removeGameArguments() {
         let games = ObeliskLinuxRuntimeFiles.support.appendingPathComponent("games")
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: games.path) else { return }
-        for name in names { unlink(gameHome(name).appendingPathComponent(".obelisk-args").path) }
+        for name in names {
+            unlink(gameHome(name).appendingPathComponent(".obelisk-args").path)
+            try? FileManager.default.removeItem(at: gameHome(name).appendingPathComponent(".obelisk-ovt", isDirectory: true))
+        }
+    }
+
+    /// Writes Epic's ownership reply as the game's .ovt file (created exclusively, 0600) in its Linux home, and returns the
+    /// Windows path Wine sees it at (Z: is the Linux root).
+    static func writeOwnership(_ reply: Data, name: String, key: String) throws -> String {
+        guard name.hasSuffix(".ovt"), !name.contains("/"), !name.contains("\\"), !name.contains(" "), !key.contains("/") else {
+            throw Failure.message("Epic's ownership token has an unusable name.")
+        }
+        let folder = gameHome(key).appendingPathComponent(".obelisk-ovt", isDirectory: true)
+        try? FileManager.default.removeItem(at: folder)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let file = folder.appendingPathComponent(name)
+        let fd = open(file.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw Failure.message("The ownership token file was refused (\(errno)).") }
+        let written = reply.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
+        fsync(fd); close(fd)
+        guard written == reply.count else { try? FileManager.default.removeItem(at: folder); throw Failure.message("The ownership token was not fully written.") }
+        return "Z:\\home\\user\\.obelisk-ovt\\" + name
     }
 
     /// The settings Madeira validated with Rocket League on an iPhone (16 Nov: RAM budget, futex parking, FS cache…).
@@ -812,7 +833,7 @@ struct ObeliskLinuxDiagnosticsView: View {
                 Text("Each test uses the small runtime inside this build. JIT must be on. Close BCD fully and open it again after a test, before any game. The log is in Documents/logs, the result in Documents/obelisk-linux-result.json.")
             }
             Section {
-                Text("Add the line env.BCD_WINE_LINUX = 1 to an installed Epic game's config, then press Play right after opening BCD, with JIT on. The first start creates the game's Linux prefix (about a minute). Rocket League is the game this engine was proven with on an iPhone.")
+                Text("Add the line env.BCD_WINE_LINUX = 1 to an installed Epic game's config (games with Epic's ownership token included), then press Play right after opening BCD, with JIT on. The first start creates the game's Linux prefix (about a minute). Rocket League is the game this engine was proven with on an iPhone.")
                     .font(.footnote)
             } header: {
                 Text("Starting a game")
@@ -908,9 +929,6 @@ struct ObeliskLinuxDesktopView: View {
         guard let record = epic.record(forEntry: entry.id), let folder = record.hostFolder else {
             failed("Wine Linux starts Epic games that BCD installed, for now."); return
         }
-        guard !epic.needsOwnershipToken(record) else {
-            failed("This Epic game needs an ownership token, which Wine Linux does not pass yet."); return
-        }
         guard epic.signedIn else { failed("Sign in to Epic Games in BCD first: Wine Linux starts the game signed in."); return }
         let program = programs[record.app] ?? record.launchPath.replacingOccurrences(of: "\\", with: "/")
         let size = entry.resolution.split(separator: "x").compactMap { Int($0) }
@@ -920,9 +938,22 @@ struct ObeliskLinuxDesktopView: View {
         LogStore.shared.log("[obelisk-linux] play \(record.app) program=\(program)")
         let api = epic.api
         let namespace = record.namespace, catalogItem = record.catalogItemId
+        let needsToken = epic.needsOwnershipToken(record)
         Task { @MainActor in
             do {
-                let credentials = try await api.credentials(namespace: namespace, catalogItemId: catalogItem, needsOwnership: false)
+                let credentials = try await api.credentials(namespace: namespace, catalogItemId: catalogItem, needsOwnership: needsToken)
+                // A game whose copy protection asks for Epic's ownership token gets it as Epic's launcher gives it: the whole reply
+                // in a .ovt file, named by its -epicovt argument. The file goes in the game's Linux home (0600), which Wine reaches
+                // through Z: even before the game's prefix exists; it is deleted with the arguments file when the session ends.
+                var tokenPath: String?
+                if let reply = credentials.ownership {
+                    guard let name = BCDEpicHostFiles.ovtName(namespace: namespace, catalogItemId: catalogItem) else {
+                        failed("Epic's ownership token could not be named for this game."); return
+                    }
+                    tokenPath = try ObeliskLinuxSession.writeOwnership(reply, name: name, key: record.app)
+                } else if needsToken {
+                    failed("Epic sent no ownership token for this game."); return
+                }
                 guard let signed = BCDEpicSignedLaunch.epicArguments(app: record.app, namespace: record.namespace, deploymentID: record.deploymentID,
                                                                      credentials: credentials, ovtWindowsPath: nil,
                                                                      preferredLanguages: Locale.preferredLanguages) else {
@@ -930,11 +961,21 @@ struct ObeliskLinuxDesktopView: View {
                 }
                 let own = BCDEpicLaunch.gameParts(manifestCommand: record.launchCommand, extraCommand: record.extraCommand,
                                                   exceptionArgument: record.exception?.argument).parts
-                game.arguments = own + splitArguments(signed)
+                var epicSet = splitArguments(signed)
+                if let tokenPath {
+                    // Where Epic's launcher puts it: before -EpicPortal.
+                    let at = epicSet.firstIndex(of: "-EpicPortal") ?? epicSet.endIndex
+                    epicSet.insert("-epicovt=" + tokenPath, at: at)
+                }
+                game.arguments = own + epicSet
                 ObeliskLinuxSession.shared.startGame(game)
                 game.arguments = []
-                if !ObeliskLinuxSession.shared.running { failed(ObeliskLinuxSession.shared.status) }
+                if !ObeliskLinuxSession.shared.running {
+                    ObeliskLinuxSession.removeGameArguments()
+                    failed(ObeliskLinuxSession.shared.status)
+                }
             } catch {
+                ObeliskLinuxSession.removeGameArguments()
                 failed("Epic sign-in failed: \(error.localizedDescription)")
             }
         }
