@@ -6,6 +6,10 @@ name: Build Madeira IPA (unsigned)
 
 on:
   workflow_dispatch:
+  # MrBouza fork (2026-12-12): a push to the Wine Linux branch builds it (the job itself runs only in this fork
+  # and in the owner's repository).
+  push:
+    branches: [obelisk-linux]
   # Paused while builds run on the owner's Mac (2026-10-13). To build on push
   # to main again, uncomment the three lines below.
   # push:
