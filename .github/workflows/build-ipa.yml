@@ -3196,7 +3196,9 @@ jobs:
             echo "$WANT  $OURS/fw/ObeliskCore.framework/ObeliskCore" | shasum -a 256 -c -
             n=$(xcrun nm -gjU "$OURS/fw/ObeliskCore.framework/ObeliskCore" | grep -c '^_md_obelisk_' || true)
             [ "$n" -eq 29 ] || { echo "::error::our ObeliskCore exports $n md_obelisk_ symbols, expected 29"; exit 1; }
-            strings -n 8 "$OURS/fw/ObeliskCore.framework/ObeliskCore" | grep -qx OBH_GAME_EXE
+            # To a file first: grep -q closing the pipe early makes strings fail, and pipefail stops the step (14 Dec).
+            strings -n 8 "$OURS/fw/ObeliskCore.framework/ObeliskCore" > "$OURS/strings.txt"
+            grep -qx OBH_GAME_EXE "$OURS/strings.txt"
             rm -rf "$APP/Frameworks/ObeliskCore.framework"
             ditto "$OURS/fw/ObeliskCore.framework" "$APP/Frameworks/ObeliskCore.framework"
             rm -rf "$APP/Frameworks/ObeliskCore.framework/_CodeSignature"
