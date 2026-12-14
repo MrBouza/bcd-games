@@ -38,6 +38,36 @@ struct ObeliskLinuxGame {
     /// A Steam game through BCD Dock (ObeliskLinuxSteamRoute): `folder` is Wine iOS's C: drive, mounted writable at /opt/game
     /// (Valve's client writes in its folder), and the launch script starts dockhost.exe instead of `program`.
     var steam = false
+    /// Engine settings for this game that differ from Rocket League's (ObeliskLinuxEngineTuning), applied after them.
+    var engine: [String: String] = [:]
+}
+
+/// The two engine settings that are tuned for Rocket League by name (Twenty's FEX patches, 16 Nov): OBH_CONTEXT_CAPS caps the
+/// translated code of every process but RocketLeague.exe at N MiB, and OBH_MULTIBLOCK_GAME_ONLY=1 keeps FEX's multiblock mode
+/// for RocketLeague.exe only. Any other game ran in 4 MiB with single blocks: Muck (Unity) rebuilt its 4 MiB about 50 times a
+/// second and never left its splash. A game's own file can set either (`env.OBH_CONTEXT_CAPS = 64`,
+/// `env.OBH_MULTIBLOCK_GAME_ONLY = 0`); only these two names and plain values are read.
+@MainActor enum ObeliskLinuxEngineTuning {
+    /// Steam games (none is RocketLeague.exe): 128 MiB of translated code per process; multiblock stays as for Rocket League.
+    static let steamDefaults = ["OBH_CONTEXT_CAPS": "128"]
+
+    static func settings(for entry: LibraryEntry, defaults: [String: String]) -> [String: String] {
+        var result = defaults
+        let profile = GameProfile(windowsPath: entry.windowsPath)
+        let config = MadeiraConfig.parse(entry.gameConfigText ?? "")
+        for name in ["OBH_CONTEXT_CAPS", "OBH_MULTIBLOCK_GAME_ONLY"] {
+            let key = "env." + name
+            guard let raw = profile.get(key) ?? config[key] else { continue }
+            let value = raw.trimmingCharacters(in: .whitespaces)
+            switch name {
+            case "OBH_CONTEXT_CAPS":
+                if let mib = Int(value), (1...512).contains(mib) { result[name] = String(mib) }
+            default:
+                if value == "0" || value == "1" { result[name] = value }
+            }
+        }
+        return result
+    }
 }
 
 final class ObeliskLinuxSession: ObservableObject {
@@ -719,7 +749,7 @@ final class ObeliskLinuxSession: ObservableObject {
     }
 
     /// The settings Madeira validated with Rocket League on an iPhone (16 Nov: RAM budget, futex parking, FS cache…).
-    private static func applyGameEnvironment() {
+    private static func applyGameEnvironment(_ engine: [String: String]) {
         for (key, value) in [
             ("LKD_SWAP_MIN_MB", "1"), ("LKD_RAM_BUDGET_MB", "4500"), ("OBH_RAM_BUDGET_MENU_MB", "0"),
             ("OBH_JIT_PARK_FUTEX", "1"), ("OBH_CONTEXT_CAPS", "4"), ("OBH_GAME_GENERATION", "1"),
@@ -728,6 +758,7 @@ final class ObeliskLinuxSession: ObservableObject {
             ("LKD_FS_CACHE", "1"), ("FEXDARWIN_ROOT_RO", "1"),
         ] { setenv(key, value, 1) }
         for key in ["OBH_PROFILE", "LKD_FS_STATS", "FEXDARWIN_GUARD_EXCLUDE", "OBH_UNCAPPED", "OBH_NO_ARENA", "OBH_TRACE_SIGNALS"] { unsetenv(key) }
+        for (key, value) in engine where key == "OBH_CONTEXT_CAPS" || key == "OBH_MULTIBLOCK_GAME_ONLY" { setenv(key, value, 1) }
     }
 
     /// The Linux swap file: the largest of 8, 6, 4, 2 or 1 GiB that leaves 4 GiB free (Madeira's rule), else none.
@@ -826,7 +857,7 @@ final class ObeliskLinuxSession: ObservableObject {
                 let guestBind = guest.map { ";/opt/obelisk=\($0.path):ro" } ?? ""
                 setenv("FEXDARWIN_BIND", "/opt/wine=\(wine.path):ro;/home/user=\(home.path);/opt/game=\(game.folder.path)\(game.steam ? "" : ":ro");"
                        + "/run/obelisk=\(socketDirectory)\(guestBind)", 1)
-                Self.applyGameEnvironment()
+                Self.applyGameEnvironment(game.engine)
                 setenv("FEXDARWIN_TRACE", "0", 1)
                 // As Madeira 0.2.183-eac: the arena is one region, never a split pool.
                 StikJITHelper.contiguousOnly = true
@@ -835,7 +866,7 @@ final class ObeliskLinuxSession: ObservableObject {
                 loaded.setCodeCacheMax(192 << 20)
                 loaded.setExitCleanup { ObeliskLinuxSession.removeGameArguments() }
                 "launch".withCString { loaded.setStage($0) }
-                LogStore.shared.log("[obelisk-linux] game=\(game.key) arena=\(game.arenaMB)MB swap=\(swap)MiB ram_budget=4500MiB runtime=\(ObeliskLinuxRuntimePin.version) starting")
+                LogStore.shared.log("[obelisk-linux] game=\(game.key) arena=\(game.arenaMB)MB swap=\(swap)MiB ram_budget=4500MiB caps=\(game.engine["OBH_CONTEXT_CAPS"] ?? "4")MiB multiblock-game-only=\(game.engine["OBH_MULTIBLOCK_GAME_ONLY"] ?? "1") runtime=\(ObeliskLinuxRuntimePin.version) starting")
                 try Self.run(loaded, root: ObeliskLinuxRuntimeFiles.root, log: log,
                              argv: ["/bin/sh", "/home/user/.obelisk-launch", "/opt/game/" + game.program], swapMiB: swap)
             } catch {
@@ -1165,7 +1196,8 @@ struct ObeliskLinuxDesktopView: View {
         let program = programs[record.app] ?? record.launchPath.replacingOccurrences(of: "\\", with: "/")
         let size = entry.resolution.split(separator: "x").compactMap { Int($0) }
         let game = ObeliskLinuxGame(key: record.app, title: record.title, folder: folder, program: program, arguments: [],
-                                    width: size.count == 2 ? size[0] : 1280, height: size.count == 2 ? size[1] : 720, arenaMB: 768)
+                                    width: size.count == 2 ? size[0] : 1280, height: size.count == 2 ? size[1] : 720, arenaMB: 768,
+                                    engine: ObeliskLinuxEngineTuning.settings(for: entry, defaults: [:]))
         if let problem = ObeliskLinuxSession.missing(for: game) { failed(problem); return }
         LogStore.shared.log("[obelisk-linux] play \(record.app) program=\(program)")
         let api = epic.api
@@ -1251,7 +1283,8 @@ struct ObeliskLinuxDesktopView: View {
         let linux = ObeliskLinuxGame(key: key, title: game.name, folder: MadeiraDock.drive,
                                      program: SteamRuntimeFiles.relativeRoot + "/steamclient64.dll", arguments: [],
                                      width: size.count == 2 ? size[0] : 1280, height: size.count == 2 ? size[1] : 720,
-                                     arenaMB: 768, steam: true)
+                                     arenaMB: 768, steam: true,
+                                     engine: ObeliskLinuxEngineTuning.settings(for: entry, defaults: ObeliskLinuxEngineTuning.steamDefaults))
         if let problem = ObeliskLinuxSession.missing(for: linux) { failed(problem); return }
         for path in [MadeiraDock.drive.path] where path.contains(";") || path.contains("=") || path.contains(":") {
             failed("Wine iOS's drive path can't be mounted under Wine Linux."); return
