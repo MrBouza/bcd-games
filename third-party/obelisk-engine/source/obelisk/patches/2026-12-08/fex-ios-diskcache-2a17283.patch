@@ -1,0 +1,439 @@
+diff --git a/FEXCore/Source/Interface/Core/CodeCache.cpp b/FEXCore/Source/Interface/Core/CodeCache.cpp
+index f1f7fca..022d1d2 100644
+--- a/FEXCore/Source/Interface/Core/CodeCache.cpp
++++ b/FEXCore/Source/Interface/Core/CodeCache.cpp
+@@ -3,6 +3,7 @@
+ #include "FEXCore/Utils/LogManager.h"
+ #include "FEXCore/Utils/MathUtils.h"
+ #include "FEXCore/Utils/TypeDefines.h"
++#include <FEXCore/Utils/GuestBase.h>
+ #include "FEXCore/fextl/memory.h"
+ #include <FEXCore/Utils/Profiler.h>
+ #include <FEXCore/Utils/SpinWaitLock.h>
+@@ -529,9 +530,24 @@ ApplyRIPMoveRelocation(ContextImpl& CTX, uint64_t GuestRIP, uint8_t RegisterInde
+   Emitter.LoadConstant(ARMEmitter::Size::i64Bit, ARMEmitter::Register(RegisterIndex), Pointer, CPU::Arm64Emitter::PadType::DOPAD);
+ }
+ 
++// Obelisk iOS (ADR-0047) : octets invités lus par G2H (table de tranches), octet par octet pour un champ à cheval
++// sur deux tranches. Une adresse invitée n'est pas une adresse hôte sur iOS.
++static inline void CopyLiveGuestBytes(void* Out, uint64_t SiteAddress, size_t Size) {
++#ifdef FEX_GUEST_BASE
++  auto* Dst = static_cast<uint8_t*>(Out);
++  for (size_t i = 0; i < Size; i++) {
++    const auto* Src = static_cast<const uint8_t*>(FEXCore::G2H(SiteAddress + i));
++    LOGMAN_THROW_A_FMT(Src != nullptr, "DiskCache: guest byte {:#x} has no host", SiteAddress + i);
++    Dst[i] = Src ? *Src : 0;
++  }
++#else
++  memcpy(Out, reinterpret_cast<const void*>(SiteAddress), Size);
++#endif
++}
++
+ static inline int64_t ReadLiveGuestData(uint64_t SiteAddress, uint8_t ValueSize) {
+   uint64_t Raw = 0;
+-  memcpy(&Raw, reinterpret_cast<const void*>(SiteAddress), ValueSize);
++  CopyLiveGuestBytes(&Raw, SiteAddress, ValueSize);
+   // manual sign-extension from guest live bytes
+   if (ValueSize == 1) {
+     return (int8_t)Raw;
+@@ -559,7 +575,10 @@ static inline void ApplyPatchableRIPMoveRelocation(uint64_t SiteAddress, uint8_t
+ }
+ 
+ static inline void ApplyPatchableCRCMoveRelocation(uint64_t SiteAddress, uint8_t ValueSize, uint8_t RegisterIndex, CPU::Arm64Emitter& Emitter) {
+-  const uint64_t Target = FEXCore::Utils::crc32(reinterpret_cast<const uint8_t*>(SiteAddress), ValueSize);
++  uint8_t Live[256];
++  LOGMAN_THROW_A_FMT(ValueSize <= sizeof(Live), "CRC relocation too large");
++  CopyLiveGuestBytes(Live, SiteAddress, ValueSize);
++  const uint64_t Target = FEXCore::Utils::crc32(Live, ValueSize);
+   Emitter.LoadConstant(ARMEmitter::Size::i64Bit, ARMEmitter::Register(RegisterIndex), Target, CPU::Arm64Emitter::PadType::DOPAD);
+ }
+ 
+diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
+index 015f316..6da6669 100644
+--- a/FEXCore/Source/Interface/Core/Core.cpp
++++ b/FEXCore/Source/Interface/Core/Core.cpp
+@@ -1072,6 +1072,11 @@ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_
+   }
+ 
+   auto Thread = Frame->Thread;
++#ifdef FEX_GUEST_BASE
++  // ADR-0047 : la base de la réserve que lit le code généré est celle de l'espace qui compile ou
++  // charge le bloc, exactement la valeur qui était gravée en constante avant.
++  Frame->Pointers.GuestSlotPoolBase = FEXCore::GuestSlotPoolBase;
++#endif
+   FEXCORE_PROFILE_SCOPED("CompileBlock");
+   FEXCORE_PROFILE_ACCUMULATION(Thread, AccumulatedJITTime);
+ 
+@@ -1143,6 +1148,21 @@ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_
+   {
+     FEXCORE_PROFILE_ACCUMULATION(Thread, AccumulatedDiskCacheLookupTime);
+     Hit = DiskCache.Lookup(Thread, Region, GuestRIP, DiskCacheGuestCodeKey);
++#ifdef FEX_GUEST_BASE
++    // ADR-0047 : un bloc dont une page n'est pas suivie en écriture (NeedsCodeValidation, SMC mtrack) reçoit une
++    // vérification de ses octets au moment de la compilation. Cet état n'est pas dans la clé : ces blocs-là ne
++    // sont ni repris ni rangés.
++    if (Hit && Config.SMCChecks == FEXCore::Config::CONFIG_SMC_MTRACK &&
++        !obh_ctx_smc_none(static_cast<FEXCore::Context::Context*>(this))) {
++      for (auto CodePage : Hit->GuestPages) {
++        if (SyscallHandler->NeedsCodeValidation(CodePage, FEXCore::Utils::FEX_PAGE_SIZE)) {
++          Hit.reset();
++          DiskCacheGuestCodeKey.reset();
++          break;
++        }
++      }
++    }
++#endif
+     if (Hit && !DiskCache.IsValidating()) {
+       auto LoadedCode = Thread->CPUBackend->LoadCachedCode(Hit->HostCode);
+       if (LoadedCode.BlockBegin) {
+@@ -1264,10 +1284,25 @@ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_
+       if (DebugData && DebugData->Relocations) {
+         Relocations = *DebugData->Relocations;
+       }
+-      std::span<const uint8_t> GuestCode = {reinterpret_cast<const uint8_t*>(StartAddr), Length};
+-      const Frontend::Decoder::DecodedBlockInformation* BlockInfo =
+-        NeedsAddGuestCodeRanges ? Thread->FrontendDecoder->GetDecodedBlockInfo() : nullptr;
+-      DiskCache.Store(Thread, Region, GuestRIP, *DiskCacheGuestCodeKey, GuestCode, CompiledCode, Relocations, BlockInfo);
++      // ADR-0047 : copie des octets x86 par G2H ; l'adresse invitée n'est pas lisible telle quelle sur iOS.
++      fextl::vector<uint8_t> GuestBytes;
++      bool Cacheable = true;
++#ifdef FEX_GUEST_BASE
++      if (Config.SMCChecks == FEXCore::Config::CONFIG_SMC_MTRACK && !obh_ctx_smc_none(static_cast<FEXCore::Context::Context*>(this))) {
++        for (auto CodePage : Thread->FrontendDecoder->GetDecodedBlockInfo()->CodePages) {
++          if (SyscallHandler->NeedsCodeValidation(CodePage, FEXCore::Utils::FEX_PAGE_SIZE)) {
++            Cacheable = false;
++            break;
++          }
++        }
++      }
++#endif
++      if (Cacheable && DiskCache::DiskCache::ReadGuestCode(this, StartAddr, Length, GuestBytes)) {
++        std::span<const uint8_t> GuestCode = {GuestBytes.data(), GuestBytes.size()};
++        const Frontend::Decoder::DecodedBlockInformation* BlockInfo =
++          NeedsAddGuestCodeRanges ? Thread->FrontendDecoder->GetDecodedBlockInfo() : nullptr;
++        DiskCache.Store(Thread, Region, GuestRIP, *DiskCacheGuestCodeKey, GuestCode, CompiledCode, Relocations, BlockInfo);
++      }
+     }
+ 
+     if (CodeMapWriter && Region && Region->FileStartVA != 0) {
+diff --git a/FEXCore/Source/Interface/Core/DiskCache.cpp b/FEXCore/Source/Interface/Core/DiskCache.cpp
+index 3c78b22..99e800e 100644
+--- a/FEXCore/Source/Interface/Core/DiskCache.cpp
++++ b/FEXCore/Source/Interface/Core/DiskCache.cpp
+@@ -13,6 +13,7 @@
+ #include <FEXCore/HLE/SyscallHandler.h>
+ #include <FEXCore/Utils/File.h>
+ #include <FEXCore/Utils/FileUtils.h>
++#include <FEXCore/Utils/GuestBase.h>
+ #include <FEXCore/Utils/LogManager.h>
+ #include <FEXCore/Utils/Profiler.h>
+ #include <FEXCore/Utils/TypeDefines.h>
+@@ -22,6 +23,11 @@
+ #include <cstring>
+ #include <atomic>
+ 
++#ifdef FEX_GUEST_BASE
++extern "C" bool obh_ctx_multiblock(const void* Context, bool Configured);
++extern "C" bool obh_ctx_smc_none(const void* Context);
++#endif
++
+ namespace FEXCore {
+ 
+ namespace DiskCache {
+@@ -401,6 +407,12 @@ namespace DiskCache {
+     }
+ 
+     fextl::string SerializedConfig = FEXCore::Config::SerializeForCache();
++#ifdef FEX_GUEST_BASE
++    // Obelisk iOS (ADR-0047) : le code généré dépend du mode tranches et de sa géométrie (immédiats
++    // Shift/RevBits) ou de la taille de fenêtre ; pas de l'adresse de la réserve (lue dans le cadre).
++    SerializedConfig += fextl::fmt::format(";obelisk-slots={}:{}:{}:{:x}", FEXCore::GuestSlotTable != 0, FEXCore::GuestSlotShift,
++                                           FEXCore::GuestSlotRevBits, FEXCore::GuestSlotTable ? 0 : FEXCore::GuestSize);
++#endif
+ 
+     const auto HostFeatureHash = CTX->HostFeatures.HashForCaching();
+ 
+@@ -503,6 +515,21 @@ namespace DiskCache {
+     if (MonoBackpatcher) {
+       BlobKeyBytes.Flags |= 1 << 3;
+     }
++#ifdef FEX_GUEST_BASE
++    // Obelisk iOS (ADR-0047) : MULTIBLOCK et la vérification SMC se décident par contexte à
++    // l'exécution (OBH_MULTIBLOCK_GAME_ONLY, OBH_SMC_GAME_NONE : contexte de RocketLeague.exe), pas
++    // dans la configuration hachée. Sans ces bits, un bloc compilé sans vérification SMC dans le jeu
++    // pourrait être repris par wineserver ou le lanceur EAC pour les mêmes octets x86.
++    {
++      const auto* Ctx = static_cast<const FEXCore::Context::Context*>(CTX);
++      if (obh_ctx_multiblock(Ctx, CTX->Config.Multiblock)) {
++        BlobKeyBytes.Flags |= 1 << 4;
++      }
++      if (obh_ctx_smc_none(Ctx)) {
++        BlobKeyBytes.Flags |= 1 << 5;
++      }
++    }
++#endif
+ 
+     return XXH3_64bits(&BlobKeyBytes, sizeof(BlobKeyBytes));
+   }
+@@ -550,6 +577,53 @@ namespace DiskCache {
+     }
+   };
+ 
++  bool DiskCache::ReadGuestCode(FEXCore::Context::ContextImpl* CTX, uint64_t Guest, size_t Size, fextl::vector<uint8_t>& Out) {
++    Out.resize(Size);
++    if (Size == 0) {
++      return true;
++    }
++    if (Guest + Size < Guest) {
++      return false;
++    }
++#ifdef FEX_GUEST_BASE
++    uint64_t GuardPage = ~0ULL;
++    bool GuardActive = false;
++    const uint8_t* Views[4] {};
++#endif
++    size_t Done = 0;
++    while (Done < Size) {
++      const uint64_t Addr = Guest + Done;
++      const size_t Piece = std::min<size_t>(Size - Done, 4096 - (Addr & 0xfff));
++#ifdef FEX_GUEST_BASE
++      const uint64_t Page = Addr & FEXCore::Utils::FEX_HOST_PAGE_MASK;
++      if (Page != GuardPage) {
++        GuardPage = Page;
++        GuardActive = CTX->SyscallHandler->GuardedCodeViews(Page, Views);
++      }
++      const uint8_t* Src = nullptr;
++      if (GuardActive) {
++        if (const uint8_t* View = Views[(Addr - Page) >> 12]) {
++          Src = View + (Addr & 0xfff);
++        }
++      }
++      if (!Src) {
++        if (!FEXCore::GuestRangeValid(Addr, Piece)) {
++          return false;
++        }
++        Src = static_cast<const uint8_t*>(FEXCore::G2H(Addr));
++        if (!Src) {
++          return false;
++        }
++      }
++#else
++      const uint8_t* Src = reinterpret_cast<const uint8_t*>(Addr);
++#endif
++      memcpy(Out.data() + Done, Src, Piece);
++      Done += Piece;
++    }
++    return true;
++  }
++
+   std::optional<CodeHitData> DiskCache::Lookup(Core::InternalThreadState* Thread, std::optional<ExecutableFileSectionInfo> Region,
+                                                uint64_t GuestRIP, std::optional<uint64_t>& GuestCodeKey) {
+     if (!IsReadingDiskCache()) {
+@@ -568,20 +642,37 @@ namespace DiskCache {
+       Thread->FrontendDecoder->DecodeLoop(reinterpret_cast<const uint8_t*>(GuestRIP), AnonPrefixGuestBytes);
+       const auto* BlockInfo = Thread->FrontendDecoder->GetDecodedBlockInfo();
+ 
+-      XXH3_state_t HashState;
+-      XXH3_64bits_reset(&HashState);
++      // ADR-0047 : les octets x86 sont lus par ReadGuestCode (G2H), jamais à l'adresse invitée brute.
++      uint64_t SpanBegin = ~0ULL, SpanEnd = 0;
+       for (auto& SubBlock : BlockInfo->Blocks) {
+         if (SubBlock.BlockStatus != Frontend::Decoder::DecodedBlockStatus::SUCCESS) {
+           return std::nullopt;
+         }
++        SpanBegin = std::min<uint64_t>(SpanBegin, SubBlock.Entry);
++        SpanEnd = std::max<uint64_t>(SpanEnd, SubBlock.Entry + SubBlock.Size);
++      }
++      if (SpanEnd <= SpanBegin || SpanEnd - SpanBegin > (16u << 20)) {
++        return std::nullopt;
++      }
++      fextl::vector<uint8_t> SpanBytes;
++      if (!ReadGuestCode(CTX, SpanBegin, SpanEnd - SpanBegin, SpanBytes)) {
++        return std::nullopt;
++      }
++      auto Live = [&](uint64_t Addr) {
++        return SpanBytes.data() + (Addr - SpanBegin);
++      };
++
++      XXH3_state_t HashState;
++      XXH3_64bits_reset(&HashState);
++      for (auto& SubBlock : BlockInfo->Blocks) {
+         uint64_t HashStart = SubBlock.Entry;
+         // skip over masked in-block data and data/etc gaps between blocks
+         for (auto& DataMask : SubBlock.DataMasks) {
+-          XXH3_64bits_update(&HashState, reinterpret_cast<const uint8_t*>(HashStart), DataMask.FieldAddress - HashStart);
++          XXH3_64bits_update(&HashState, Live(HashStart), DataMask.FieldAddress - HashStart);
+           HashStart = DataMask.FieldAddress + DataMask.ValueSize;
+         }
+         if (HashStart != SubBlock.Entry + SubBlock.Size) {
+-          XXH3_64bits_update(&HashState, reinterpret_cast<const uint8_t*>(HashStart), SubBlock.Size - (HashStart - SubBlock.Entry));
++          XXH3_64bits_update(&HashState, Live(HashStart), SubBlock.Size - (HashStart - SubBlock.Entry));
+         }
+       }
+       GuestCodeKey = XXH3_64bits_digest(&HashState);
+@@ -602,6 +693,7 @@ namespace DiskCache {
+       MakeLookupKey(Thread, *GuestCodeKey, RangeInfo.Writable, GuestRIP == CTX->GetMonoBackPatcherBlock().load(std::memory_order_relaxed));
+ 
+     XXH128_hash_t LiveGuestHash;
++    fextl::vector<uint8_t> LiveGuestBytes; // ADR-0047
+     uint64_t LastFootprintHashed = 0;
+     bool FirstHash = true; // 0 is probably a valid footprint hash so we need an extra bit there
+     bool TriedMainEntry = false;
+@@ -702,10 +794,18 @@ namespace DiskCache {
+         IndexEntry& Entry = *EntryUnderReview;
+         // only renew the hash if the candidate footprint is different than previous
+         if (FirstHash || LastFootprintHashed != CurrentFootprint) {
++          // ADR-0047 : octets vivants par ReadGuestCode, pas à l'adresse invitée brute.
++          uint64_t ExtentEnd = 0;
++          for (uint32_t i = 0; i < Entry.GuestExtents.size(); i += 2) {
++            ExtentEnd = std::max<uint64_t>(ExtentEnd, uint64_t {Entry.GuestExtents[i]} + Entry.GuestExtents[i + 1]);
++          }
++          if (!ReadGuestCode(CTX, GuestRIP, std::max<uint64_t>(ExtentEnd, Entry.GuestSize), LiveGuestBytes)) {
++            break;
++          }
+           XXH3_state_t HashState;
+           XXH3_128bits_reset(&HashState);
+           for (uint32_t i = 0; i < Entry.GuestExtents.size(); i += 2) {
+-            XXH3_128bits_update(&HashState, reinterpret_cast<uint8_t*>(GuestRIP) + Entry.GuestExtents[i], Entry.GuestExtents[i + 1]);
++            XXH3_128bits_update(&HashState, LiveGuestBytes.data() + Entry.GuestExtents[i], Entry.GuestExtents[i + 1]);
+           }
+           LiveGuestHash = XXH3_128bits_digest(&HashState);
+           LastFootprintHashed = CurrentFootprint;
+@@ -719,7 +819,7 @@ namespace DiskCache {
+           fextl::vector<uint8_t> GuestCode(Entry.GuestSize);
+           if (Entry.Size >= Entry.GuestSize && Entry.DB && Entry.DB->ReadCacheBlob(Entry.Offset + Entry.Size - Entry.GuestSize, GuestCode)) {
+             const uint8_t* CachedGuest = GuestCode.data();
+-            const uint8_t* LiveGuest = reinterpret_cast<const uint8_t*>(GuestRIP);
++            const uint8_t* LiveGuest = LiveGuestBytes.data(); // ADR-0047 : copie lue par ReadGuestCode
+             uint64_t DiffCount = 0;
+             uint64_t DiffOffset = 0;
+             for (uint32_t i = 0; i < Entry.GuestExtents.size(); i += 2) {
+diff --git a/FEXCore/Source/Interface/Core/DiskCache.h b/FEXCore/Source/Interface/Core/DiskCache.h
+index 4899cd2..1d9d6ce 100644
+--- a/FEXCore/Source/Interface/Core/DiskCache.h
++++ b/FEXCore/Source/Interface/Core/DiskCache.h
+@@ -191,6 +191,11 @@ namespace DiskCache {
+   public:
+     void Init(FEXCore::Context::ContextImpl* CTX);
+ 
++    // Obelisk iOS (ADR-0047) : copie des octets x86 [Guest, Guest+Size) telle que le décodeur les lit (G2H par la
++    // table de tranches, vues des pages gardées). Une adresse invitée n'est jamais une adresse hôte sur iOS.
++    // false si un octet n'a pas d'hôte : le bloc n'est alors ni cherché ni rangé.
++    static bool ReadGuestCode(FEXCore::Context::ContextImpl* CTX, uint64_t Guest, size_t Size, fextl::vector<uint8_t>& Out);
++
+     std::optional<CodeHitData> Lookup(Core::InternalThreadState* Thread, std::optional<ExecutableFileSectionInfo> Region, uint64_t GuestRIP,
+                                       std::optional<uint64_t>& GuestCodeKey);
+     void Validate(uint64_t GuestCodeKey, const CodeHitData& Hit, const CPU::CPUBackend::CompiledCode& CompiledCode,
+diff --git a/FEXCore/Source/Interface/Core/JIT/GuestSlots.h b/FEXCore/Source/Interface/Core/JIT/GuestSlots.h
+index b1dcdb7..b11e55e 100644
+--- a/FEXCore/Source/Interface/Core/JIT/GuestSlots.h
++++ b/FEXCore/Source/Interface/Core/JIT/GuestSlots.h
+@@ -6,10 +6,16 @@
+ // GuestBase et GuestSize). Le registre GUESTBASE (x24) contient alors l'adresse de la table
+ // et non plus une base : hôte(g) = g + table[g >> Shift], entrée 0 = tranche sans hôte.
+ // Shift et RevBits viennent de la réserve (gs_pool_shift, gs_pool_rev_bits) et sont émis en
+-// immédiats : le code généré n'est valable que pour la réserve qui l'a vu naître.
++// immédiats. La base de la réserve, elle, est lue dans le cadre du thread
++// (Pointers.GuestSlotPoolBase, ADR-0047) : le code ne dépend plus de l'adresse de la réserve,
++// condition pour le réutiliser d'un lancement à l'autre (cache de code sur disque). Shift,
++// RevBits et le mode tranches entrent dans la clé du cache (DiskCache::Init).
+ #pragma once
+ 
+ #include <CodeEmitter/Emitter.h>
++#include <FEXCore/Core/CoreState.h>
++
++#include <cstddef>
+ 
+ #include <cstdint>
+ 
+@@ -52,10 +58,13 @@ inline void EmitConstant(ARMEmitter::Emitter& E, ARMEmitter::Register Dst, uint6
+ // Out = rev[(Host - PoolBase) >> Shift] de l'espace courant : son décalage si Host est dans une
+ // tranche active de cet espace, 0 sinon (y compris hors de la réserve, voir GS_POOL_MAX_SLOTS).
+ // Out doit différer de Host et de Table. NZCV intact.
++// State = registre du cadre (STATE, x28) : Out = Pointers.GuestSlotPoolBase.
+ inline void EmitRevLookup(ARMEmitter::Emitter& E, ARMEmitter::Register Out, ARMEmitter::Register Host,
+-                          ARMEmitter::Register Table, uint64_t PoolBase, const Layout& L) {
++                          ARMEmitter::Register Table, ARMEmitter::Register State, const Layout& L) {
+   static_assert((uint64_t {8} << MinRevBits) % 4096 == 0 && (uint64_t {8} << MaxRevBits) / 4096 < 4096);
+-  EmitConstant(E, Out, PoolBase);
++  static_assert(offsetof(FEXCore::Core::CpuStateFrame, Pointers.GuestSlotPoolBase) % 8 == 0 &&
++                offsetof(FEXCore::Core::CpuStateFrame, Pointers.GuestSlotPoolBase) < 32768, "ldr immédiat non signé");
++  E.ldr(Out.X(), State, offsetof(FEXCore::Core::CpuStateFrame, Pointers.GuestSlotPoolBase));
+   E.sub(ARMEmitter::Size::i64Bit, Out, Host, Out, ARMEmitter::ShiftType::LSL, 0);
+   E.ubfx(ARMEmitter::Size::i64Bit, Out, Out, L.Shift, L.RevBits);
+   E.add(ARMEmitter::Size::i64Bit, Out, Table, Out, ARMEmitter::ShiftType::LSL, 3);
+@@ -66,9 +75,9 @@ inline void EmitRevLookup(ARMEmitter::Emitter& E, ARMEmitter::Register Out, ARME
+ // Contrôle d'un pointeur hôte qui avance : BRK BrkWalk|Flags|Host si Host n'est plus dans une
+ // tranche active de l'espace. Utilise Check. NZCV intact.
+ inline void EmitWalkCheck(ARMEmitter::Emitter& E, ARMEmitter::Register Host, ARMEmitter::Register Table,
+-                          ARMEmitter::Register Check, uint64_t PoolBase, const Layout& L, bool Write, bool Backward) {
++                          ARMEmitter::Register Check, ARMEmitter::Register State, const Layout& L, bool Write, bool Backward) {
+   ARMEmitter::ForwardLabel Good {};
+-  EmitRevLookup(E, Check, Host, Table, PoolBase, L);
++  EmitRevLookup(E, Check, Host, Table, State, L);
+   (void)E.cbnz(ARMEmitter::Size::i64Bit, Check, &Good);
+   E.brk(BrkWalk | (Backward ? 0x100 : 0) | (Write ? 0x20 : 0) | Host.Idx());
+   (void)E.Bind(&Good);
+diff --git a/FEXCore/Source/Interface/Core/JIT/JIT.cpp b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
+index 97fc38e..75fd80f 100644
+--- a/FEXCore/Source/Interface/Core/JIT/JIT.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
+@@ -679,6 +679,9 @@ Arm64JITCore::Arm64JITCore(FEXCore::Context::ContextImpl* ctx, FEXCore::Core::In
+ 
+     // Common
+     auto& Ptrs = ThreadState->CurrentFrame->Pointers;
++#ifdef FEX_GUEST_BASE
++    Ptrs.GuestSlotPoolBase = FEXCore::GuestSlotPoolBase; // ADR-0047, relu à chaque CompileBlock
++#endif
+ 
+     Ptrs.PrintValue = reinterpret_cast<uint64_t>(PrintValue);
+     Ptrs.PrintVectorValue = reinterpret_cast<uint64_t>(PrintVectorValue);
+diff --git a/FEXCore/Source/Interface/Core/JIT/JITClass.h b/FEXCore/Source/Interface/Core/JIT/JITClass.h
+index 75dbdb8..7033be0 100644
+--- a/FEXCore/Source/Interface/Core/JIT/JITClass.h
++++ b/FEXCore/Source/Interface/Core/JIT/JITClass.h
+@@ -216,7 +216,7 @@ private:
+   void CheckWalk(ARMEmitter::Register Host, uint64_t Bytes, bool Write, bool Backward) {
+ #ifdef FEX_GUEST_BASE
+     if (SlotMode()) {
+-      GuestSlots::EmitWalkCheck(*this, Host, GUESTBASE, GUESTCHECK, FEXCore::GuestSlotPoolBase, SlotLayout(), Write, Backward);
++      GuestSlots::EmitWalkCheck(*this, Host, GUESTBASE, GUESTCHECK, STATE, SlotLayout(), Write, Backward);
+       return;
+     }
+ #endif
+@@ -275,16 +275,16 @@ private:
+       } else {
+         sub(ARMEmitter::Size::i64Bit, Last, Addr, Last, ARMEmitter::ShiftType::LSL, Shift);
+       }
+-      GuestSlots::EmitRevLookup(*this, GUESTCHECK, Last, GUESTBASE, FEXCore::GuestSlotPoolBase, L);
+-      GuestSlots::EmitRevLookup(*this, Last, Addr, GUESTBASE, FEXCore::GuestSlotPoolBase, L);
++      GuestSlots::EmitRevLookup(*this, GUESTCHECK, Last, GUESTBASE, STATE, L);
++      GuestSlots::EmitRevLookup(*this, Last, Addr, GUESTBASE, STATE, L);
+       (void)cbz(ARMEmitter::Size::i64Bit, Last, Slow);
+       sub(ARMEmitter::Size::i64Bit, GUESTCHECK, GUESTCHECK, Last, ARMEmitter::ShiftType::LSL, 0);
+       (void)cbnz(ARMEmitter::Size::i64Bit, GUESTCHECK, Slow);
+       if (Direction < 0 && Bytes > 1) {
+         // The first element of a backwards walk extends above its starting address.
+         add(ARMEmitter::Size::i64Bit, GUESTCHECK, Addr, Bytes - 1);
+-        GuestSlots::EmitRevLookup(*this, Last, GUESTCHECK, GUESTBASE, FEXCore::GuestSlotPoolBase, L);
+-        GuestSlots::EmitRevLookup(*this, GUESTCHECK, Addr, GUESTBASE, FEXCore::GuestSlotPoolBase, L);
++        GuestSlots::EmitRevLookup(*this, Last, GUESTCHECK, GUESTBASE, STATE, L);
++        GuestSlots::EmitRevLookup(*this, GUESTCHECK, Addr, GUESTBASE, STATE, L);
+         sub(ARMEmitter::Size::i64Bit, GUESTCHECK, GUESTCHECK, Last, ARMEmitter::ShiftType::LSL, 0);
+         (void)cbnz(ARMEmitter::Size::i64Bit, GUESTCHECK, Slow);
+       }
+diff --git a/FEXCore/include/FEXCore/Core/CoreState.h b/FEXCore/include/FEXCore/Core/CoreState.h
+index 2112073..be63c65 100644
+--- a/FEXCore/include/FEXCore/Core/CoreState.h
++++ b/FEXCore/include/FEXCore/Core/CoreState.h
+@@ -388,6 +388,10 @@ struct JITPointers {
+   uint64_t MonoBackpatcherWrite {};
+   uint64_t RDRANDFallback {};
+   uint64_t ThunkCallbackRet {};
++  // Obelisk iOS (ADR-0009, ADR-0047) : base de la réserve de tranches de l'espace courant. Le code
++  // généré la lit ici au lieu de la graver en constante, pour qu'un bloc reste valable quand la
++  // réserve change d'adresse d'un lancement à l'autre (cache de code sur disque).
++  uint64_t GuestSlotPoolBase {};
+ 
+   /**
+    * @name Frontend handler pointers.

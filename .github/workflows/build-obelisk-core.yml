@@ -1,0 +1,201 @@
+# MrBouza fork (2026-12-14): rebuilds ObeliskCore.framework (Wine Linux engine) from public sources and Twenty's
+# patches in third-party/obelisk-engine/source, following its DEPENDENCIES.md recipe. Free standard macOS runner.
+# Produces the framework as a run artifact only; it does not touch the IPA. Not for a BCD PR.
+name: Build ObeliskCore (engine)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [engine-core]
+    paths:
+      - .github/workflows/build-obelisk-core.yml
+      - third-party/obelisk-engine/source/**
+      - third-party/obelisk-engine/engine-patches/**
+
+concurrency:
+  group: build-obelisk-core
+  cancel-in-progress: true
+
+jobs:
+  core:
+    if: github.repository == 'MrBouza/bcd-games'
+    runs-on: macos-26
+    timeout-minutes: 240
+    env:
+      KIT: ${{ github.workspace }}/third-party/obelisk-engine/source
+      W: ${{ github.workspace }}/../obk
+      VOILE_REV: 6748f96c995b0f4b54266ddbd9ff7040fa0651df
+      FEX_REV: 2a1728358a7025f7e0b016c01de039bd9614952e
+      NEPTUNE_REV: 8dbe6c045f819fbfcd9d374f0fb88f884095b346
+      MIN_IOS: "17.4"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select newest Xcode and install build tools
+        run: |
+          set -euo pipefail
+          NEWEST=$(ls -d /Applications/Xcode*.app | sort -V | tail -1)
+          echo "Using $NEWEST"
+          sudo xcode-select -s "$NEWEST/Contents/Developer"
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet meson ninja mako pyyaml packaging
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          command -v cmake || brew install cmake
+          command -v pkg-config || brew install pkgconf
+          mkdir -p "$W"
+
+      - name: Fetch pinned sources and apply Twenty's patches
+        run: |
+          set -euo pipefail
+          cd "$W"
+          git clone -q https://github.com/Zagrios/voile-lkd.git voile
+          git -C voile checkout -q --detach "$VOILE_REV"
+          git -C voile submodule update --init fex
+          git -C voile/fex submodule update --init External/fmt External/range-v3 External/unordered_dense External/xxhash External/tracy External/rpmalloc
+          # Configure also needs these two (Source/Common adds cpp-optparse; LinuxEmulation includes drm-headers).
+          git -C voile/fex submodule update --init Source/Common/cpp-optparse External/drm-headers
+          test "$(git -C voile/fex rev-parse HEAD)" = "$FEX_REV"
+          sh "$KIT/obelisk/patches/2026-12-05/apply-2a17283.sh" "$W/voile"
+          git -C voile/fex apply "$KIT/obelisk/patches/2026-12-08/fex-ios-diskcache-2a17283.patch"
+          # Our own engine patches (none in the first, unmodified rebuild).
+          if [ -d "$GITHUB_WORKSPACE/third-party/obelisk-engine/engine-patches" ]; then
+            for p in "$GITHUB_WORKSPACE"/third-party/obelisk-engine/engine-patches/fex-*.patch; do
+              [ -f "$p" ] || continue; echo "applying $p"; git -C voile/fex apply "$p"
+            done
+          fi
+          grep -c RocketLeague voile/fex/FEXCore/Source/Interface/Core/Core.cpp
+          git clone -q https://github.com/Zagrios/neptune.git neptune
+          git -C neptune checkout -q --detach "$NEPTUNE_REV"
+          git -C neptune apply "$KIT/obelisk/patches/neptune-embedded.patch"
+
+      - name: Build FEXCore
+        run: |
+          set -euo pipefail
+          cd "$W"
+          ios=(-DCMAKE_SYSTEM_NAME=iOS -DCMAKE_SYSTEM_PROCESSOR=arm64 -DCMAKE_OSX_SYSROOT=iphoneos
+               -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=$MIN_IOS -DCMAKE_BUILD_TYPE=Release)
+          cmake -G Ninja -S voile/fex -B build/fex-ios "${ios[@]}" \
+            -DCMAKE_CXX_FLAGS=-DLKD_MONO_PROCESS=1 -DLKD_MONO_PROCESS:BOOL=ON -DTUNE_CPU=none -DENABLE_LTO=OFF \
+            -DENABLE_FEX_ALLOCATOR=OFF -DENABLE_JEMALLOC_GLIBC_ALLOC=OFF -DBUILD_TESTING=OFF -DBUILD_THUNKS=OFF \
+            -DBUILD_FEXCONFIG=OFF -DENABLE_CCACHE=OFF -DENABLE_GDB_SYMBOLS=OFF -DENABLE_OFFLINE_TELEMETRY=OFF \
+            -DOVERRIDE_VERSION=FEX-2a17283-ios -DOVERRIDE_HASH=$FEX_REV
+          cmake --build build/fex-ios --target FEXCore FEXCore_Base JemallocDummy fmt xxhash cephes_128bit softfloat_3e
+
+      - name: Build LKD and fexdarwin
+        run: |
+          set -euo pipefail
+          cd "$W"
+          ios=(-DCMAKE_SYSTEM_NAME=iOS -DCMAKE_SYSTEM_PROCESSOR=arm64 -DCMAKE_OSX_SYSROOT=iphoneos
+               -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=$MIN_IOS -DCMAKE_BUILD_TYPE=Release)
+          hello="$KIT/obelisk/obelisk-ios/ios/ObeliskHello"
+          cmake -G Ninja -S voile/lkd -B build/lkd-ios "${ios[@]}" -DLKD_MONO_PROCESS=ON -DCMAKE_C_FLAGS="-I$hello/compat"
+          cmake --build build/lkd-ios --target lkd
+          find build/lkd-ios -name 'liblkd*.a' -print
+          if [ ! -f build/lkd-ios/lib/liblkd.a ]; then
+            found=$(find build/lkd-ios -name liblkd.a | head -1); test -n "$found"
+            mkdir -p build/lkd-ios/lib; cp "$found" build/lkd-ios/lib/liblkd.a
+          fi
+          nm build/lkd-ios/lib/liblkd.a > lkd-symbols.txt 2>/dev/null || true
+          grep -q lkd_set_ram_budget_mb lkd-symbols.txt
+          cmake -G Ninja -S "$hello/engine" -B build/fexdarwin-ios "${ios[@]}" -DVOILE_DIR="$W/voile" -DFEX_BUILD_DIR="$W/build/fex-ios"
+          cmake --build build/fexdarwin-ios
+          ls -la build/fexdarwin-ios/libfexdarwin_ios.a
+
+      - name: Build Neptune render server and libepoxy
+        run: |
+          set -euo pipefail
+          cd "$W"
+          r="$W/render"; mkdir -p "$r"
+          cat > "$r/ios.cross" <<CROSS
+          [binaries]
+          c = ['xcrun', '--sdk', 'iphoneos', 'clang']
+          cpp = ['xcrun', '--sdk', 'iphoneos', 'clang++']
+          objc = ['xcrun', '--sdk', 'iphoneos', 'clang']
+          ar = ['xcrun', '--sdk', 'iphoneos', 'ar']
+          strip = ['xcrun', '--sdk', 'iphoneos', 'strip']
+          pkg-config = 'pkg-config'
+          [host_machine]
+          system = 'darwin'
+          cpu_family = 'aarch64'
+          cpu = 'arm64'
+          endian = 'little'
+          [properties]
+          needs_exe_wrapper = true
+          [built-in options]
+          c_args = ['-target', 'arm64-apple-ios$MIN_IOS']
+          c_link_args = ['-target', 'arm64-apple-ios$MIN_IOS']
+          cpp_args = ['-target', 'arm64-apple-ios$MIN_IOS']
+          cpp_link_args = ['-target', 'arm64-apple-ios$MIN_IOS']
+          objc_args = ['-target', 'arm64-apple-ios$MIN_IOS']
+          objc_link_args = ['-target', 'arm64-apple-ios$MIN_IOS']
+          CROSS
+          curl -fsSL -o "$r/libepoxy-1.5.10.tar.xz" https://download.gnome.org/sources/libepoxy/1.5/libepoxy-1.5.10.tar.xz
+          echo "072cda4b59dd098bba8c2363a6247299db1fa89411dc221c8b81b8ee8192e623  $r/libepoxy-1.5.10.tar.xz" | shasum -a 256 -c
+          tar -xJf "$r/libepoxy-1.5.10.tar.xz" -C "$r"
+          meson setup "$r/epoxy-ios" "$r/libepoxy-1.5.10" --cross-file "$r/ios.cross" --buildtype=release --prefix="$r/prefix-ios" \
+            -Dtests=false -Dglx=no -Degl=no -Dx11=false -Ddefault_library=static
+          meson compile -C "$r/epoxy-ios"
+          meson install -C "$r/epoxy-ios"
+          PKG_CONFIG_LIBDIR="$r/prefix-ios/lib/pkgconfig" meson setup "$r/neptune-ios" "$W/neptune/virglrenderer" \
+            --cross-file "$r/ios.cross" --buildtype=release \
+            -Dneptune=true -Dvenus=false -Dvtest=true -Drender-server-mode=thread -Drender-server-worker=thread \
+            -Dtests=false -Dcheck-gl-errors=false -Ddefault_library=static
+          meson compile -C "$r/neptune-ios"
+          for f in vtest/virgl_test_server.p/meson-generated_.._.._src_gallium_u_format_table.c.o vtest/libvtest.a \
+                   src/libvirglrenderer.a src/libvirgl.a src/gallium/libgallium.a src/mesa/libmesa.a; do
+            ls -la "$r/neptune-ios/$f"
+          done
+          ls -la "$r/prefix-ios/lib/libepoxy.a"
+
+      - name: Link ObeliskCore.framework
+        run: |
+          set -euo pipefail
+          cd "$W"
+          ios=(-DCMAKE_SYSTEM_NAME=iOS -DCMAKE_SYSTEM_PROCESSOR=arm64 -DCMAKE_OSX_SYSROOT=iphoneos
+               -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=$MIN_IOS -DCMAKE_BUILD_TYPE=Release)
+          cmake -G Ninja -S "$KIT/integration/ObeliskCore" -B build/core-ios "${ios[@]}" \
+            -DOBELISK_IOS_DIR="$KIT/obelisk/ios" -DOBELISK_BUILD_DIR="$W/build" -DOBELISK_VOILE_DIR="$W/voile" \
+            -DOBELISK_DISPLAY_DIR="$KIT/obelisk/ios/ObeliskHello/App" -DOBELISK_RENDER_DIR="$W/render"
+          cmake --build build/core-ios
+
+      - name: Check against the prebuilt engine
+        run: |
+          set -euo pipefail
+          cd "$W"
+          ours=build/core-ios/ObeliskCore.framework/ObeliskCore
+          pre="$GITHUB_WORKSPACE/third-party/obelisk-engine/ObeliskCore.framework/ObeliskCore"
+          ls -la "$ours" "$pre"
+          xcrun nm -gjU "$ours" | sort > exports-ours.txt
+          sort "$KIT/integration/ObeliskCore/exports.txt" > exports-kit.txt
+          diff exports-kit.txt exports-ours.txt && echo "exports: identical to exports.txt"
+          xcrun nm -gjU "$pre" | sort > exports-pre.txt
+          diff exports-pre.txt exports-ours.txt && echo "exports: identical to the prebuilt"
+          xcrun vtool -show-build "$ours" | tee build-version.txt
+          grep -q "minos $MIN_IOS" build-version.txt
+          otool -L "$ours"
+          strings -n 8 "$pre" | grep -E '^(OBH|LKD)_[A-Z0-9_]+$' | sort -u > env-pre.txt
+          strings -n 8 "$ours" | grep -E '^(OBH|LKD)_[A-Z0-9_]+$' | sort -u > env-ours.txt
+          diff env-pre.txt env-ours.txt && echo "engine settings: same set as the prebuilt"
+          strings -n 8 "$ours" | grep -c "RocketLeague" || true
+
+      - name: Package
+        if: always()
+        run: |
+          set -uo pipefail
+          mkdir -p "$RUNNER_TEMP/out"
+          cd "$W"
+          if [ -d build/core-ios/ObeliskCore.framework ]; then
+            ditto -c -k --keepParent build/core-ios/ObeliskCore.framework "$RUNNER_TEMP/out/ObeliskCore.framework.zip"
+            shasum -a 256 build/core-ios/ObeliskCore.framework/ObeliskCore | tee "$RUNNER_TEMP/out/SHA256"
+          fi
+          cp exports-*.txt env-*.txt build-version.txt "$RUNNER_TEMP/out/" 2>/dev/null || true
+          git -C voile/fex diff > "$RUNNER_TEMP/out/fex-applied.diff" 2>/dev/null || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ObeliskCore-${{ github.sha }}
+          path: ${{ runner.temp }}/out
+          if-no-files-found: warn
