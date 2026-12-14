@@ -63,8 +63,19 @@ final class ObeliskLinuxSession: ObservableObject {
     /// Frames the game itself drew (its swapchain), not a launcher window's.
     @Published private(set) var gameFrames: UInt64 = 0
     @Published private(set) var stage = ""
+    /// The loading screen's milestones seen so far (ObeliskLinuxLaunchProgress), and whether Wine is making the prefix now.
+    @Published private(set) var milestones: Set<ObeliskLinuxLaunchProgress.Stage> = []
+    @Published private(set) var creatingPrefix = false
+    /// The game screen's performance line (fps, frame times, memory), switched in its menu; kept between runs.
+    @Published var showStats = UserDefaults.standard.bool(forKey: "BCDWineLinuxStats") {
+        didSet { UserDefaults.standard.set(showStats, forKey: "BCDWineLinuxStats") }
+    }
+    @Published private(set) var stats: ObeliskLinuxStats?
 
     var isGameSession: Bool { mode == .game && requiresRestart }
+    /// The Linux game's screen is on screen (main thread): BCD's hardware keyboard and mouse (HardwareInput) treat it as the
+    /// program with focus.
+    static var linuxGameOnScreen = false
 
     private var core: Core?
     private var logURL: URL?
@@ -73,6 +84,9 @@ final class ObeliskLinuxSession: ObservableObject {
     private var linuxPointer = CGPoint.zero
     private var linuxKeys = Set<Int32>()
     private var gameHost: UIViewController?
+    private var loading = ObeliskLinuxLaunchProgress()
+    /// The game log, read from where the last read stopped, while the loading screen is up.
+    private var loadingFile: FileHandle?
 
     private typealias Done = @convention(c) (UnsafeMutableRawPointer?, Int32) -> Void
     private struct Core {
@@ -99,6 +113,9 @@ final class ObeliskLinuxSession: ObservableObject {
         typealias HostState = @convention(c) (Int32, Int32, UInt16, UInt8, UInt8, Int16, Int16, Int16, Int16) -> Void
         typealias Count = @convention(c) () -> UInt64
         typealias Pointer = @convention(c) (Double, Double, UInt32, UInt32) -> Void
+        /// md_obelisk_display_copy_frame_times(ms, capacity, window_ms, since_ms): the intervals between shown frames in the last
+        /// window_ms, in milliseconds, and the time since the last one.
+        typealias Frames = @convention(c) (UnsafeMutablePointer<Double>?, UInt32, UInt32, UnsafeMutablePointer<Double>?) -> UInt32
         let handle: UnsafeMutableRawPointer
         let arena: Arena
         let run: Run
@@ -122,6 +139,7 @@ final class ObeliskLinuxSession: ObservableObject {
         let hostState: HostState
         let renderedFrames: Count
         let pointer: Pointer
+        let frameTimes: Frames
 
         init() throws {
             guard let path = Bundle.main.privateFrameworksURL?.appendingPathComponent("ObeliskCore.framework/ObeliskCore").path,
@@ -160,6 +178,7 @@ final class ObeliskLinuxSession: ObservableObject {
             hostState = try symbol("md_obelisk_input_set_host_state", HostState.self)
             renderedFrames = try symbol("md_obelisk_display_rendered_frames", Count.self)
             pointer = try symbol("md_obelisk_display_pointer", Pointer.self)
+            frameTimes = try symbol("md_obelisk_display_copy_frame_times", Frames.self)
         }
     }
 
@@ -351,9 +370,17 @@ final class ObeliskLinuxSession: ObservableObject {
             if mode == .game {
                 let frames = core.renderedFrames()
                 if frames != gameFrames {
-                    if gameFrames == 0 && frames > 0 { status = "\(gameTitle) is running."; LogStore.shared.log("[obelisk-linux] first game frames") }
+                    if gameFrames == 0 && frames > 0 {
+                        status = "\(gameTitle) is running."
+                        LogStore.shared.log("[obelisk-linux] first game frames")
+                        // A launcher's window (EAC's included) is not the game's picture: only the game's own frames end loading.
+                        if loading.confirmFrames() { milestones = loading.observed }
+                        try? loadingFile?.close(); loadingFile = nil
+                    }
                     gameFrames = frames
                 }
+                if gameFrames == 0 && running { advanceLoading() }
+                if showStats && gameFrames > 0 { sampleStats(core) } else if stats != nil { stats = nil }
             }
         }
         guard let url = logURL, let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return }
@@ -363,19 +390,36 @@ final class ObeliskLinuxSession: ObservableObject {
         output = lines.joined(separator: "\n")
         if mode == .game, let last = lines.last(where: { $0.hasPrefix("[linux-game] stage=") }) {
             let value = String(last.dropFirst("[linux-game] stage=".count))
-            if value != stage {
-                stage = value
-                if gameFrames == 0 { status = Self.stageText(value, title: gameTitle) }
-            }
+            if value != stage { stage = value }
         }
     }
 
-    private static func stageText(_ stage: String, title: String) -> String {
-        switch stage {
-        case "prefix": return "Creating \(title)'s Linux prefix (first start only, about a minute)…"
-        case "game": return "Wine started \(title); waiting for its first frames…"
-        default: return "Starting \(title)…"
+    /// Reads what the engine wrote to the game log since the last read and moves the loading milestones on (Twenty's
+    /// LinuxLaunchProgress: only observed lines count, never a time or a percentage).
+    private func advanceLoading() {
+        if loadingFile == nil, let url = logURL { loadingFile = try? FileHandle(forReadingFrom: url) }
+        guard let file = loadingFile, let data = try? file.readToEnd(), !data.isEmpty else { return }
+        guard loading.consume(data) else { return }
+        milestones = loading.observed
+        creatingPrefix = loading.creatingPrefix
+        LogStore.shared.log("[obelisk-linux-loading] stage=\(loading.current.key)")
+        status = loading.creatingPrefix
+            ? "Creating \(gameTitle)'s Linux prefix (first start only, about a minute)…"
+            : loading.current.label + "…"
+    }
+
+    /// The performance line: shown frames in the last second, their average and longest interval, and memory.
+    private func sampleStats(_ core: Core) {
+        var values = [Double](repeating: 0, count: 512)
+        var since = 0.0
+        let count = values.withUnsafeMutableBufferPointer { buffer in
+            core.frameTimes(buffer.baseAddress, UInt32(buffer.count), 1000, &since)
         }
+        let intervals = Array(values.prefix(Int(min(count, 512))))
+        let average = intervals.isEmpty ? 0 : intervals.reduce(0, +) / Double(intervals.count)
+        stats = ObeliskLinuxStats(fps: since > 1000 || average <= 0 ? 0 : 1000 / average, averageMs: average,
+                                  worstMs: intervals.max() ?? since,
+                                  footprintMB: Int(jit_phys_footprint() >> 20), availableMB: Int(jit_available_memory() >> 20))
     }
 
     func desktopLayer() -> CAMetalLayer? {
@@ -664,6 +708,11 @@ final class ObeliskLinuxSession: ObservableObject {
         gameKey = game.key
         gameFrames = 0
         stage = ""
+        loading = ObeliskLinuxLaunchProgress()
+        try? loadingFile?.close(); loadingFile = nil
+        milestones = loading.observed
+        creatingPrefix = false
+        stats = nil
         desktopSize = CGSize(width: game.width, height: game.height)
         running = true
         output = ""
@@ -780,6 +829,19 @@ final class ObeliskLinuxSession: ObservableObject {
 
     @MainActor private func installSessionInput(_ loaded: Core) {
         linuxPointer = CGPoint(x: desktopSize.width / 2, y: desktopSize.height / 2)
+        // Twenty's kit (ObeliskLinux.swift, 13 Dec): BCD's hardware keyboard and mouse (HardwareInput) and the touch controls'
+        // keys and mouse buttons reach the Linux window server instead of Wine iOS. Called off main: hop to it (WSD's pointer
+        // call only acts on the main thread).
+        SessionInput.install(
+            key: { vk, down in DispatchQueue.main.async { ObeliskLinuxSession.shared.routeKey(vk, down: down != 0) } },
+            pointer: { x, y, flags, data in DispatchQueue.main.async { ObeliskLinuxSession.shared.routePointer(x, y, flags, data) } },
+            text: { scalar, vk, shift in
+                DispatchQueue.main.async {
+                    guard let character = UnicodeScalar(scalar) else { return }
+                    ObeliskLinuxSession.shared.typeText(code: Self.macKey(vk) ?? 0xff, shift: shift != 0, text: String(Character(character)))
+                }
+            },
+            cancel: { DispatchQueue.main.async { ObeliskLinuxSession.shared.releaseKeys() } })
         // The game, not BCD's library, gets the controller.
         LibraryController.shared.configure(enabled: true, ownsInput: false)
         GamepadInput.shared.setLinuxOutput { slot, state in
@@ -790,8 +852,46 @@ final class ObeliskLinuxSession: ObservableObject {
     }
     @MainActor private func endSessionInput() {
         releaseKeys(); linuxKeys.removeAll()
+        SessionInput.install(key: nil, pointer: nil, text: nil, cancel: nil)
         GamepadInput.shared.setLinuxOutput(nil)
+        GamepadInput.shared.configureTouch(controls: [])
         LibraryController.shared.configure(enabled: true, ownsInput: true)
+    }
+
+    /// A Windows virtual key (BCD's input) as the Mac key code WSD reads, with the modifiers held.
+    fileprivate func routeKey(_ vk: Int32, down: Bool) {
+        guard let code = Self.macKey(vk) else { return }
+        if down { linuxKeys.insert(vk) } else { linuxKeys.remove(vk) }
+        var modifiers: UInt32 = 0
+        if !linuxKeys.isDisjoint(with: [0x10, 0xa0, 0xa1]) { modifiers |= 2 }
+        if !linuxKeys.isDisjoint(with: [0x11, 0xa2, 0xa3]) { modifiers |= 4 }
+        if !linuxKeys.isDisjoint(with: [0x12, 0xa4, 0xa5]) { modifiers |= 8 }
+        if !linuxKeys.isDisjoint(with: [0x5b, 0x5c]) { modifiers |= 16 }
+        key(code: code, down: down, modifiers: modifiers)
+    }
+
+    /// Twenty's table: Windows virtual keys to Mac key codes.
+    fileprivate static func macKey(_ vk: Int32) -> UInt32? {
+        if (0x30...0x5a).contains(vk), let scalar = UnicodeScalar(UInt32(vk)),
+           let value = ObeliskKeyMap.key(for: Character(scalar)) { return value.code }
+        if (0x70...0x7b).contains(vk) { return ObeliskKeyMap.key(forHIDUsage: Int(vk - 0x70 + 0x3a)) }
+        let codes: [Int32: UInt32] = [8: 0x33, 9: 0x30, 13: 0x24, 27: 0x35, 32: 0x31,
+            0x10: 0x38, 0xa0: 0x38, 0xa1: 0x3c, 0x11: 0x3b, 0xa2: 0x3b, 0xa3: 0x3e,
+            0x12: 0x3a, 0xa4: 0x3a, 0xa5: 0x3d, 0x5b: 0x37, 0x5c: 0x36,
+            0x25: 0x7b, 0x26: 0x7e, 0x27: 0x7c, 0x28: 0x7d, 0x2e: 0x75, 0x24: 0x73, 0x23: 0x77,
+            0x21: 0x74, 0x22: 0x79, 0xba: 0x29, 0xbb: 0x18, 0xbc: 0x2b, 0xbd: 0x1b,
+            0xbe: 0x2f, 0xbf: 0x2c, 0xc0: 0x32, 0xdb: 0x21, 0xdc: 0x2a, 0xdd: 0x1e, 0xde: 0x27]
+        return codes[vk]
+    }
+
+    /// BCD's mouse input (Windows flags: 0x0001 a move by dx, dy; 0x8000 with it, x and y are a place) on WSD's pointer, kept
+    /// inside the game's desktop.
+    fileprivate func routePointer(_ x: Int32, _ y: Int32, _ flags: UInt32, _ data: UInt32) {
+        if flags & 0x8000 != 0 { linuxPointer = CGPoint(x: Int(x), y: Int(y)) }
+        else if flags & 1 != 0 { linuxPointer.x += CGFloat(x); linuxPointer.y += CGFloat(y) }
+        linuxPointer.x = min(max(linuxPointer.x, 0), desktopSize.width - 1)
+        linuxPointer.y = min(max(linuxPointer.y, 0), desktopSize.height - 1)
+        core?.pointer(Double(linuxPointer.x), Double(linuxPointer.y), flags, data)
     }
 
     // MARK: Screens
@@ -906,7 +1006,34 @@ struct ObeliskLinuxDiagnosticsView: View {
 /// The WSD surface: Notepad's page, or a game full screen with a small menu.
 struct ObeliskLinuxDesktopView: View {
     @ObservedObject private var session = ObeliskLinuxSession.shared
+    @ObservedObject private var touch = TouchControlsModel.shared
     @State private var keyboardVisible = false
+
+    /// Twenty's loading screen (LinuxLaunchProgress): the milestones seen so far, until the game's own first frames.
+    private var loadingScreen: some View {
+        let stages = ObeliskLinuxLaunchProgress.Stage.allCases.filter {
+            $0 != .preparing && ($0 != .antiCheat || session.milestones.contains(.antiCheat))
+        }
+        return VStack(spacing: 14) {
+            ProgressView().tint(.white)
+            Text(session.gameTitle).font(.headline).foregroundStyle(.white)
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(stages, id: \.self) { stage in
+                    let seen = session.milestones.contains(stage)
+                    HStack(spacing: 8) {
+                        Image(systemName: seen ? "checkmark.circle.fill" : "circle")
+                            .foregroundStyle(seen ? Color.green : Color.white.opacity(0.4))
+                        Text(stage.label).foregroundStyle(Color.white.opacity(seen ? 1 : 0.55))
+                    }
+                    .font(.footnote)
+                }
+            }
+            Text(session.status).font(.footnote).foregroundStyle(Color.white.opacity(0.8)).multilineTextAlignment(.center)
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.black.opacity(0.6))
+    }
 
     var body: some View {
         if session.mode == .game { gameBody } else { probeBody }
@@ -916,17 +1043,25 @@ struct ObeliskLinuxDesktopView: View {
         ZStack(alignment: .topTrailing) {
             ObeliskDesktopSurface(keyboardVisible: keyboardVisible)
                 .ignoresSafeArea()
+            ObeliskLinuxTouchControls()
             if session.gameFrames == 0 {
-                VStack(spacing: 12) {
-                    ProgressView().tint(.white)
-                    Text(session.status).font(.footnote).foregroundStyle(.white).multilineTextAlignment(.center)
-                }
-                .padding(20)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .allowsHitTesting(false)
+                loadingScreen
+                    .allowsHitTesting(false)
+            }
+            if let stats = session.stats {
+                Text(stats.text)
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 8).padding(.vertical, 4)
+                    .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 6))
+                    .padding(8)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .allowsHitTesting(false)
             }
             Menu {
                 Text(session.status)
+                Toggle(isOn: $session.showStats) { Label("Performance stats", systemImage: "speedometer") }
+                Toggle(isOn: $touch.visible) { Label("Touch controls", systemImage: "gamecontroller") }
                 Button(keyboardVisible ? "Hide keyboard" : "Keyboard", systemImage: "keyboard") { keyboardVisible.toggle() }
                 Button("Back to BCD", systemImage: "rectangle.portrait.and.arrow.right") { session.dismissGame() }
                 Button("Quit game", systemImage: "xmark.circle", role: .destructive) { session.requestGameStop() }
@@ -1045,6 +1180,40 @@ struct ObeliskLinuxDesktopView: View {
     }
 }
 
+/// BCD's touch controls over the Linux game, as over a Wine iOS game: their controller buttons and sticks play as GamepadInput's
+/// touch player (sent to the Linux input server, setLinuxOutput), their keys and mouse buttons go through SessionInput.
+private struct ObeliskLinuxTouchControls: View {
+    @ObservedObject private var model = TouchControlsModel.shared
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack {
+                if model.visible && !model.editing {
+                    BCDTouchControlsLive(screen: geo.size, session: false)
+                        .opacity(model.opacity)
+                }
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+            .onAppear { configure() }
+            .onChange(of: model.visible) { _, _ in configure() }
+            .onChange(of: model.controls) { _, _ in configure() }
+            .onDisappear {
+                GamepadInput.shared.configureTouch(controls: [])
+                TouchMouseGate.padOverlay = false
+            }
+        }
+        .ignoresSafeArea()
+    }
+
+    /// TouchControlsOverlay.configureGamepad's rule: the controls bound to a controller input connect the touch player.
+    private func configure() {
+        let ids = model.visible
+            ? model.controls.filter { $0.action.padName.map(TouchPadAction.supported) ?? false }.map(\.id) : []
+        GamepadInput.shared.configureTouch(controls: Set(ids), acceptingInput: true)
+        TouchMouseGate.padOverlay = !ids.isEmpty
+    }
+}
+
 private struct ObeliskDesktopSurface: UIViewRepresentable {
     let keyboardVisible: Bool
     func makeUIView(context: Context) -> ObeliskDesktopUIView { ObeliskDesktopUIView(frame: .zero) }
@@ -1092,6 +1261,7 @@ private final class ObeliskDesktopUIView: UIView, UIKeyInput {
     }
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        if session.mode == .game { ObeliskLinuxSession.linuxGameOnScreen = window != nil }
         // The WSD layer is shared: detach it only if it is still ours.
         if window == nil {
             releaseAllInput()
@@ -1103,7 +1273,20 @@ private final class ObeliskDesktopUIView: UIView, UIKeyInput {
     private var desktopRect: CGRect { GameSurfaceLayout.rect(guest: guest, bounds: bounds, mode: .fit) }
     private func map(_ point: CGPoint) -> CGPoint { GameSurfaceLayout.map(point: point, guest: guest, bounds: bounds, mode: .fit) }
 
+    /// In a game: a mouse whose buttons BCD's HardwareInput already sends must not click a second time as a touch, and with
+    /// touch controls shown a finger that misses them is no mouse (BCD's TouchMouseGate rule, as over Wine iOS).
+    private func ignoredInGame(_ touch: UITouch) -> Bool {
+        guard session.mode == .game else { return false }
+        if touch.type == .indirectPointer { return HardwareInput.enabled && HardwareInput.shared.reportsMouseButtons }
+        return TouchMouseGate.suppressing(touchpad: false, desktop: false)
+    }
+    /// In a game, BCD's HardwareInput sends a connected keyboard's keys (GCKeyboard): the presses here would repeat them.
+    private var hardwareKeysElsewhere: Bool {
+        session.mode == .game && HardwareInput.enabled && HardwareInput.shared.keyboardConnected
+    }
+
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if let first = touches.first, ignoredInGame(first) { return }
         guard event?.allTouches?.count == 1, activeTouch == nil, let touch = touches.first,
               desktopRect.contains(touch.location(in: self)) else {
             releasePointer(); return
@@ -1170,6 +1353,7 @@ private final class ObeliskDesktopUIView: UIView, UIKeyInput {
     func deleteBackward() { session.typeText(code: 0x33) }
 
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if hardwareKeysElsewhere { super.pressesBegan(presses, with: event); return }
         var unhandled = Set<UIPress>()
         for press in presses {
             guard let key = press.key, let code = ObeliskKeyMap.key(forHIDUsage: key.keyCode.rawValue) else { unhandled.insert(press); continue }
@@ -1180,6 +1364,7 @@ private final class ObeliskDesktopUIView: UIView, UIKeyInput {
         if !unhandled.isEmpty { super.pressesBegan(unhandled, with: event) }
     }
     override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if hardwareKeysElsewhere && heldKeys.isEmpty { super.pressesEnded(presses, with: event); return }
         for press in presses {
             guard let key = press.key, let code = ObeliskKeyMap.key(forHIDUsage: key.keyCode.rawValue) else { continue }
             if heldKeys.remove(key.keyCode.rawValue) != nil { session.key(code: code, down: false, modifiers: modifiers(key.modifierFlags)) }
@@ -1286,5 +1471,199 @@ enum ObeliskKeyMap {
         if let i = Array(shifted).firstIndex(of: ch) { return (keys[i], true) }
         if let i = Array("!@#$%^&*()").firstIndex(of: ch) { return (digits[i], true) }
         return nil
+    }
+}
+
+/// The loading screen's milestones, from Twenty's kit (LinuxLaunchProgress.swift, 13 Dec 2026): only lines the engine
+/// writes move it on, never a time or a percentage. The markers are the ones the -27 engine prints (checked against a
+/// Rocket League log of 14 Dec 2026: "arène JIT 624 Mio", "[linux-game] stage=…", "[wsd-ios] client … : fenêtre …",
+/// "neptune: guest swapchain: created"). A line that carries an Epic sign-in value is never read.
+struct ObeliskLinuxLaunchProgress {
+    enum Stage: Int, CaseIterable, Hashable {
+        case preparing, arena, prefix, program, antiCheat, window, renderer, frames
+        var key: String {
+            ["preparing", "arena", "prefix", "program", "anti-cheat", "window", "renderer", "frames"][rawValue]
+        }
+        var label: String {
+            ["Preparing Wine Linux", "JIT memory ready", "Linux prefix ready", "Wine started the game",
+             "Anti-cheat launcher started", "Game window created", "Graphics ready", "First frames"][rawValue]
+        }
+    }
+    private(set) var observed: Set<Stage> = [.preparing]
+    /// Wine is making the game's prefix (its first start): "[linux-game] stage=prefix" until "prefix created".
+    private(set) var creatingPrefix = false
+    private var pending = Data()
+    private var discardingLine = false
+
+    var current: Stage { observed.max { $0.rawValue < $1.rawValue } ?? .preparing }
+
+    @discardableResult mutating func mark(_ stage: Stage) -> Bool { observed.insert(stage).inserted }
+
+    /// The game's own swapchain showed frames: loading is over.
+    @discardableResult mutating func confirmFrames() -> Bool {
+        let renderer = mark(.renderer)
+        let frames = mark(.frames)
+        return renderer || frames
+    }
+
+    /// Whole lines only; a line longer than 64 KiB is skipped.
+    @discardableResult mutating func consume(_ bytes: Data) -> Bool {
+        pending.append(bytes)
+        var changed = false
+        var start = pending.startIndex
+        while let newline = pending[start...].firstIndex(of: 10) {
+            if !discardingLine && pending.distance(from: start, to: newline) <= 64 * 1024 {
+                changed = consumeLine(String(decoding: pending[start..<newline], as: UTF8.self)) || changed
+            }
+            discardingLine = false
+            start = pending.index(after: newline)
+        }
+        pending.removeSubrange(pending.startIndex..<start)
+        if pending.count > 64 * 1024 { pending.removeAll(keepingCapacity: false); discardingLine = true }
+        return changed
+    }
+
+    @discardableResult mutating func consumeLine(_ line: String) -> Bool {
+        if line.uppercased().contains("AUTH_" + "PASSWORD") { return false }
+        if line.contains("arène JIT") && line.contains("Mio") { return mark(.arena) }
+        if line.contains("[linux-game] stage=prefix") {
+            let was = creatingPrefix
+            creatingPrefix = true
+            return !was
+        }
+        if line.contains("[linux-game] prefix created") {
+            creatingPrefix = false
+            mark(.prefix)
+            return true
+        }
+        if line.contains("[linux-game] stage=game") {
+            // A prefix made on an earlier start says nothing of itself: it is ready when Wine starts the game.
+            creatingPrefix = false
+            let prefix = mark(.prefix)
+            return mark(.program) || prefix
+        }
+        if line.localizedCaseInsensitiveContains("EasyAntiCheat") || line.localizedCaseInsensitiveContains("anticheatlauncher") {
+            return mark(.antiCheat)
+        }
+        if line.hasPrefix("[wsd-ios] client ") && line.contains(" : fenêtre ") { return mark(.window) }
+        if line.contains("neptune: guest swapchain: created") { return mark(.renderer) }
+        return false
+    }
+}
+
+/// One reading of the game screen's performance line.
+struct ObeliskLinuxStats: Equatable {
+    var fps: Double
+    var averageMs: Double
+    var worstMs: Double
+    var footprintMB: Int
+    var availableMB: Int
+
+    var text: String {
+        String(format: "%.0f FPS · %.1f ms (max %.0f) · %.1f GB used · %.1f GB left", fps, averageMs, worstMs,
+               Double(footprintMB) / 1024, Double(availableMB) / 1024)
+    }
+}
+
+/// Twenty's SessionInput (kit of 13 Dec 2026, SessionInput.swift): BCD's keyboard, mouse and touch-control input goes to
+/// the Linux session while one is installed (ObeliskLinuxSession.installSessionInput), and to Wine iOS otherwise, exactly
+/// as before. The pad sampler and the mouse queue may call it off the main thread.
+enum SessionInput {
+    private final class Routes: @unchecked Sendable {
+        let lock = NSLock()
+        var key: ((Int32, Int32) -> Void)?
+        var pointer: ((Int32, Int32, UInt32, UInt32) -> Void)?
+        var text: ((UInt32, Int32, Int32) -> Void)?
+        var cancel: (() -> Void)?
+    }
+    private static let routes = Routes()
+    /// A Linux session is taking the input.
+    static var linux: Bool {
+        routes.lock.lock(); defer { routes.lock.unlock() }
+        return routes.key != nil
+    }
+    static func install(key: ((Int32, Int32) -> Void)?, pointer: ((Int32, Int32, UInt32, UInt32) -> Void)?,
+                        text: ((UInt32, Int32, Int32) -> Void)?, cancel: (() -> Void)?) {
+        routes.lock.lock(); defer { routes.lock.unlock() }
+        routes.key = key; routes.pointer = pointer; routes.text = text; routes.cancel = cancel
+    }
+    static func key(_ vk: Int32, _ down: Int32) {
+        routes.lock.lock(); let route = routes.key; routes.lock.unlock()
+        if let route { route(vk, down) } else { winios_post_key(vk, down) }
+    }
+    static func pointer(_ x: Int32, _ y: Int32, _ flags: UInt32, _ data: UInt32) {
+        routes.lock.lock(); let route = routes.pointer; routes.lock.unlock()
+        if let route { route(x, y, flags, data) } else { winios_pointer(x, y, flags, data) }
+    }
+    static func text(_ scalar: UInt32, _ vk: Int32, _ shift: Int32, _ interval: Int32) -> Int32 {
+        routes.lock.lock(); let route = routes.text; routes.lock.unlock()
+        if let route { route(scalar, vk, shift); return 1 }
+        return winios_try_post_text(scalar, vk, shift, interval)
+    }
+    static func cancelText() {
+        routes.lock.lock(); let route = routes.cancel; routes.lock.unlock()
+        if let route { route() } else { winios_cancel_text() }
+    }
+}
+
+// MARK: The game page (Twenty's kit, INTEGRATION-BCD.md §3: the engine choice and "Reset Linux prefix")
+
+extension ObeliskLinuxSession {
+    /// Takes a game's Linux prefix away at once (Wine makes a new one at the game's next start) and deletes it in the
+    /// background. The rest of its Linux home stays.
+    static func resetPrefix(_ key: String) {
+        let fm = FileManager.default
+        let home = gameHome(key)
+        let prefix = home.appendingPathComponent("prefix", isDirectory: true)
+        guard fm.fileExists(atPath: prefix.path) else { return }
+        let removed = home.appendingPathComponent(".prefix-removed-\(UUID().uuidString)", isDirectory: true)
+        try? fm.removeItem(at: home.appendingPathComponent("prefix.etat"))
+        do { try fm.moveItem(at: prefix, to: removed) } catch {
+            LogStore.shared.log("[obelisk-linux] reset of \(key)'s Linux prefix failed: \(error.localizedDescription)", level: .error)
+            return
+        }
+        LogStore.shared.log("[obelisk-linux] \(key)'s Linux prefix reset: Wine makes a new one at the next start")
+        DispatchQueue.global(qos: .utility).async { try? FileManager.default.removeItem(at: removed) }
+    }
+}
+
+extension BCDGamePageLive {
+    /// The Wine Linux section of an Epic game that BCD installed, in a build with the engine.
+    func wineLinuxGroup(_ game: BCDGame, _ entry: LibraryEntry) -> BCDGameSettingGroup? {
+        guard game.store == .epic, ObeliskLinuxSession.bundled, let record = BCDEpic.shared.record(forEntry: entry.id) else { return nil }
+        let on = ObeliskLinuxEpicRoute.wants(entry)
+        var settings = [BCDGameSetting(id: "winelinux.engine", title: "Start with Wine Linux", kind: .toggle,
+                                       value: on ? "1" : "0", defaultValue: "0",
+                                       note: "Starts the game in the Linux engine (Linux Wine on FEX), where an Easy Anti-Cheat that supports Linux runs unmodified. Rocket League is the game it was proven with. Open BCD fresh with JIT on, then press Play. Off, the game starts with Wine iOS as before.")]
+        let prefix = ObeliskLinuxSession.gameHome(record.app).appendingPathComponent("prefix", isDirectory: true)
+        if FileManager.default.fileExists(atPath: prefix.path) {
+            settings.append(BCDGameSetting(id: "winelinux.reset", title: "Reset Linux prefix", kind: .action,
+                                           note: "Deletes the game's Linux Wine prefix (its Windows settings under Wine Linux). Wine makes a new one at the next start, which takes about a minute. The game's files stay; saves kept in the prefix go.",
+                                           locked: ObeliskLinuxSession.shared.requiresRestart ? "Close BCD fully and open it again first: Wine Linux ran in this app run." : nil,
+                                           question: BCDGameQuestion(title: "Reset \(game.title)'s Linux prefix?",
+                                                                     message: "Wine Linux makes a new prefix at the game's next start (about a minute). Settings and saves the game keeps inside the prefix go; its install stays.",
+                                                                     confirm: "Reset", destructive: true),
+                                           destructive: true))
+        }
+        return BCDGameSettingGroup(id: "winelinux", title: "Wine Linux", symbol: "cpu", settings: settings,
+                                   headline: on ? "Starts with Wine Linux" : "Off")
+    }
+
+    /// The Wine Linux section's rows; false for any other row.
+    func wineLinuxSet(_ setting: String, to value: String, for game: BCDGame) -> Bool {
+        guard setting.hasPrefix("winelinux.") else { return false }
+        guard let entry = entry(for: game) else { return true }
+        switch setting {
+        case "winelinux.engine":
+            // Written as 1 or 0 in the game's own file, which wins over a line typed into its config by hand.
+            setLine(game, "env.BCD_WINE_LINUX", value == "1" ? "1" : "0")
+        case "winelinux.reset":
+            guard !ObeliskLinuxSession.shared.requiresRestart, let record = BCDEpic.shared.record(forEntry: entry.id) else { return true }
+            ObeliskLinuxSession.resetPrefix(record.app)
+        default:
+            break
+        }
+        onChange?()
+        return true
     }
 }
