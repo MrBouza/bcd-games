@@ -42,30 +42,59 @@ struct ObeliskLinuxGame {
     var engine: [String: String] = [:]
 }
 
-/// The two engine settings that are tuned for Rocket League by name (Twenty's FEX patches, 16 Nov): OBH_CONTEXT_CAPS caps the
-/// translated code of every process but RocketLeague.exe at N MiB, and OBH_MULTIBLOCK_GAME_ONLY=1 keeps FEX's multiblock mode
-/// for RocketLeague.exe only. Any other game ran in 4 MiB with single blocks: Muck (Unity) rebuilt its 4 MiB about 50 times a
-/// second and never left its splash. A game's own file can set either (`env.OBH_CONTEXT_CAPS = 64`,
-/// `env.OBH_MULTIBLOCK_GAME_ONLY = 0`); only these two names and plain values are read.
+/// The engine settings that Twenty's FEX patches (16 Nov) tie to "the game" process: OBH_CONTEXT_CAPS caps the translated code of
+/// every other process at N MiB (the game has no cap), OBH_MULTIBLOCK_GAME_ONLY=1 keeps FEX's multiblock mode for the game only, and
+/// OBH_SMC_GAME_NONE=1 skips self-modifying-code checks in the game only. Twenty's engine names the game RocketLeague.exe; ours
+/// (third-party/obelisk-engine/engine-patches/fex-game-exe.patch) reads OBH_GAME_EXE, which a Steam start fills from Steam's launch
+/// entry. A game's own file can set any of these (`env.OBH_GAME_EXE = Game.exe`, `env.OBH_CONTEXT_CAPS = 64`,
+/// `env.OBH_MULTIBLOCK_GAME_ONLY = 0`, `env.OBH_SMC_GAME_NONE = 1`, `env.OBH_MULTIBLOCK = 0`); only these names and plain values are read.
 @MainActor enum ObeliskLinuxEngineTuning {
-    /// Steam games (none is RocketLeague.exe): 128 MiB of translated code per process; multiblock stays as for Rocket League.
+    /// Steam games whose program is not known: 128 MiB of translated code per process; multiblock stays as for Rocket League.
     static let steamDefaults = ["OBH_CONTEXT_CAPS": "128"]
+    /// OBH_MULTIBLOCK=0 is BCD's own switch: FEX's multiblock mode off for every process, the game included (OBH_FEX_CONFIG).
+    nonisolated static let names = ["OBH_GAME_EXE", "OBH_CONTEXT_CAPS", "OBH_MULTIBLOCK_GAME_ONLY", "OBH_SMC_GAME_NONE", "OBH_MULTIBLOCK"]
 
     static func settings(for entry: LibraryEntry, defaults: [String: String]) -> [String: String] {
         var result = defaults
         let profile = GameProfile(windowsPath: entry.windowsPath)
         let config = MadeiraConfig.parse(entry.gameConfigText ?? "")
-        for name in ["OBH_CONTEXT_CAPS", "OBH_MULTIBLOCK_GAME_ONLY"] {
+        for name in names {
             let key = "env." + name
             guard let raw = profile.get(key) ?? config[key] else { continue }
             let value = raw.trimmingCharacters(in: .whitespaces)
             switch name {
+            case "OBH_GAME_EXE":
+                if let checked = gameNames(value) { result[name] = checked }
             case "OBH_CONTEXT_CAPS":
                 if let mib = Int(value), (1...512).contains(mib) { result[name] = String(mib) }
             default:
                 if value == "0" || value == "1" { result[name] = value }
             }
         }
+        return result
+    }
+
+    /// File names only (`Game.exe`, several separated by ';'), at most 8 and 255 bytes: no path, no control character.
+    static func gameNames(_ raw: String) -> String? {
+        let parts = raw.split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        guard !parts.isEmpty, parts.count <= 8, raw.utf8.count <= 255 else { return nil }
+        for part in parts where part.contains("/") || part.contains("\\") || part.contains(":") || part == "." || part == ".."
+            || part.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7f }) { return nil }
+        return parts.joined(separator: ";")
+    }
+
+    /// The game's program from Steam's launch entry (`bin/Game.exe` gives Game.exe), unless the game's file names one. With a
+    /// known game program, the other processes get 32 MiB instead of 128 (the game itself has no cap), and the self-modifying-code
+    /// skip stays off (Unity Mono, AIR and other games with their own JIT rewrite code) unless the game's file turns it on.
+    static func withGameProgram(_ engine: [String: String], executable: String?) -> [String: String] {
+        var result = engine
+        if result["OBH_GAME_EXE"] == nil, let executable, let path = SteamDirectStart.relativePath(executable),
+           let name = path.split(separator: "/").last.map(String.init),
+           URL(fileURLWithPath: name).pathExtension.lowercased() == "exe", let checked = gameNames(name) {
+            result["OBH_GAME_EXE"] = checked
+            if result["OBH_CONTEXT_CAPS"] == steamDefaults["OBH_CONTEXT_CAPS"] { result["OBH_CONTEXT_CAPS"] = "32" }
+        }
+        if result["OBH_GAME_EXE"] != nil, result["OBH_SMC_GAME_NONE"] == nil { result["OBH_SMC_GAME_NONE"] = "0" }
         return result
     }
 }
@@ -644,7 +673,9 @@ final class ObeliskLinuxSession: ObservableObject {
             fi
         fi
         if [ -e "$stop_file" ]; then /opt/wine/bin/wineserver -k; break; fi
-        sleep 1
+        # Every 3 s, not 1: each sleep is a new Linux process whose code FEX translates again (about 15 MB of code a second
+        # at 1 s in a Muck log, 14 Dec).
+        sleep 3
     done
     exit "${status:-0}"
     """
@@ -757,8 +788,10 @@ final class ObeliskLinuxSession: ObservableObject {
             ("OBH_SMC_GAME_NONE", "1"), ("OBH_JIT_PARK_LAZY", "1"), ("OBH_JIT_PARK_NTSYNC", "1"),
             ("LKD_FS_CACHE", "1"), ("FEXDARWIN_ROOT_RO", "1"),
         ] { setenv(key, value, 1) }
-        for key in ["OBH_PROFILE", "LKD_FS_STATS", "FEXDARWIN_GUARD_EXCLUDE", "OBH_UNCAPPED", "OBH_NO_ARENA", "OBH_TRACE_SIGNALS"] { unsetenv(key) }
-        for (key, value) in engine where key == "OBH_CONTEXT_CAPS" || key == "OBH_MULTIBLOCK_GAME_ONLY" { setenv(key, value, 1) }
+        for key in ["OBH_PROFILE", "LKD_FS_STATS", "FEXDARWIN_GUARD_EXCLUDE", "OBH_UNCAPPED", "OBH_NO_ARENA", "OBH_TRACE_SIGNALS",
+                    "OBH_GAME_EXE"] { unsetenv(key) }
+        for (key, value) in engine where ObeliskLinuxEngineTuning.names.contains(key) && key != "OBH_MULTIBLOCK" { setenv(key, value, 1) }
+        if engine["OBH_MULTIBLOCK"] == "0" { setenv("OBH_FEX_CONFIG", "MULTIBLOCK=0", 1) }
     }
 
     /// The Linux swap file: the largest of 8, 6, 4, 2 or 1 GiB that leaves 4 GiB free (Madeira's rule), else none.
@@ -866,7 +899,7 @@ final class ObeliskLinuxSession: ObservableObject {
                 loaded.setCodeCacheMax(192 << 20)
                 loaded.setExitCleanup { ObeliskLinuxSession.removeGameArguments() }
                 "launch".withCString { loaded.setStage($0) }
-                LogStore.shared.log("[obelisk-linux] game=\(game.key) arena=\(game.arenaMB)MB swap=\(swap)MiB ram_budget=4500MiB caps=\(game.engine["OBH_CONTEXT_CAPS"] ?? "4")MiB multiblock-game-only=\(game.engine["OBH_MULTIBLOCK_GAME_ONLY"] ?? "1") runtime=\(ObeliskLinuxRuntimePin.version) starting")
+                LogStore.shared.log("[obelisk-linux] game=\(game.key) arena=\(game.arenaMB)MB swap=\(swap)MiB ram_budget=4500MiB caps=\(game.engine["OBH_CONTEXT_CAPS"] ?? "4")MiB multiblock-game-only=\(game.engine["OBH_MULTIBLOCK_GAME_ONLY"] ?? "1") game-exe=\(game.engine["OBH_GAME_EXE"] ?? "RocketLeague.exe") smc-game-none=\(game.engine["OBH_SMC_GAME_NONE"] ?? "1") multiblock=\(game.engine["OBH_MULTIBLOCK"] ?? "1") runtime=\(ObeliskLinuxRuntimePin.version) starting")
                 try Self.run(loaded, root: ObeliskLinuxRuntimeFiles.root, log: log,
                              argv: ["/bin/sh", "/home/user/.obelisk-launch", "/opt/game/" + game.program], swapMiB: swap)
             } catch {
@@ -1297,6 +1330,9 @@ struct ObeliskLinuxDesktopView: View {
             let installFolder = MadeiraDock.drive.appendingPathComponent(game.library + "/common/" + game.installDir)
             let dockLaunch = SteamDirectStart.dockLaunch(chosen: entry.steamLaunchOption, options: options, installFolder: installFolder)
             for line in dockLaunch.lines { LogStore.shared.log(line) }
+            var linux = linux
+            linux.engine = ObeliskLinuxEngineTuning.withGameProgram(
+                linux.engine, executable: options?.first(where: { $0.index == dockLaunch.index })?.executable)
             await SteamOwnedLibrary.shared.prepareDock()
             do {
                 guard let signIn = SteamSignIn.credentialsForDock() else {

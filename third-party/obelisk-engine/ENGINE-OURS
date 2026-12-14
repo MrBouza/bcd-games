@@ -1,0 +1,6 @@
+# Our ObeliskCore (MrBouza fork): built by .github/workflows/build-obelisk-core.yml from public sources, Twenty's patches and
+# engine-patches/. build-ipa.yml downloads this run's artifact and uses its ObeliskCore.framework instead of the prebuilt one,
+# after checking the SHA-256 below. Delete this file to package Twenty's prebuilt engine again.
+RUN_ID=49338339686
+ARTIFACT=ObeliskCore-197a9ac43ab7b56594a12a4cbe627bf15e60770b
+SHA256=cf68043588548264a94fe1590fb411b9060dce8d69387ee91b7c94b3cd47bb92

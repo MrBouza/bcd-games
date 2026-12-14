@@ -3185,6 +3185,23 @@ jobs:
             ditto "$ENG/$fw.framework" "$APP/Frameworks/$fw.framework"
             rm -rf "$APP/Frameworks/$fw.framework/_CodeSignature"
           done
+          # MrBouza fork (14 Dec): our own ObeliskCore (ENGINE-OURS: an artifact of build-obelisk-core.yml, SHA-256 pinned).
+          if [ -f "$ENG/ENGINE-OURS" ]; then
+            RUN_ID=$(sed -n 's/^RUN_ID=//p' "$ENG/ENGINE-OURS"); ART=$(sed -n 's/^ARTIFACT=//p' "$ENG/ENGINE-OURS")
+            WANT=$(sed -n 's/^SHA256=//p' "$ENG/ENGINE-OURS"); OURS="$RUNNER_TEMP/engine-ours"
+            rm -rf "$OURS"; mkdir -p "$OURS"
+            command -v gh >/dev/null || brew install gh
+            GH_TOKEN="${{ github.token }}" gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -n "$ART" -D "$OURS"
+            unzip -q "$OURS/ObeliskCore.framework.zip" -d "$OURS/fw"
+            echo "$WANT  $OURS/fw/ObeliskCore.framework/ObeliskCore" | shasum -a 256 -c -
+            n=$(xcrun nm -gjU "$OURS/fw/ObeliskCore.framework/ObeliskCore" | grep -c '^_md_obelisk_' || true)
+            [ "$n" -eq 29 ] || { echo "::error::our ObeliskCore exports $n md_obelisk_ symbols, expected 29"; exit 1; }
+            strings -n 8 "$OURS/fw/ObeliskCore.framework/ObeliskCore" | grep -qx OBH_GAME_EXE
+            rm -rf "$APP/Frameworks/ObeliskCore.framework"
+            ditto "$OURS/fw/ObeliskCore.framework" "$APP/Frameworks/ObeliskCore.framework"
+            rm -rf "$APP/Frameworks/ObeliskCore.framework/_CodeSignature"
+            echo "::notice::ObeliskCore: ours (run $RUN_ID, $WANT), with OBH_GAME_EXE"
+          fi
           rm -rf "$APP/obelisk-guestfiles"
           ditto "$SRC/obelisk-guestfiles" "$APP/obelisk-guestfiles"
           echo "::notice::Obelisk Linux engine (Twenty kit, for Voile v26.3.0-27) added: guest runtime $(cat "$APP/obelisk-guestfiles/runtime-id.txt" | cut -c1-12), $(du -sh "$APP/obelisk-guestfiles" | cut -f1) of guest files"
