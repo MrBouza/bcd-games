@@ -177,16 +177,21 @@ jobs:
           pre="$GITHUB_WORKSPACE/third-party/obelisk-engine/ObeliskCore.framework/ObeliskCore"
           ls -la "$ours" "$pre"
           xcrun nm -gjU "$ours" | sort > exports-ours.txt
-          sort "$KIT/integration/ObeliskCore/exports.txt" > exports-kit.txt
-          diff exports-kit.txt exports-ours.txt && echo "exports: identical to exports.txt"
+          grep -v '^[[:space:]]*$' "$KIT/integration/ObeliskCore/exports.txt" | sort > exports-kit.txt
+          diff exports-kit.txt exports-ours.txt
+          echo "exports: identical to exports.txt"
           xcrun nm -gjU "$pre" | sort > exports-pre.txt
-          diff exports-pre.txt exports-ours.txt && echo "exports: identical to the prebuilt"
+          diff exports-pre.txt exports-ours.txt
+          echo "exports: identical to the prebuilt"
           xcrun vtool -show-build "$ours" | tee build-version.txt
           grep -q "minos $MIN_IOS" build-version.txt
           otool -L "$ours"
           strings -n 8 "$pre" | grep -E '^(OBH|LKD)_[A-Z0-9_]+$' | sort -u > env-pre.txt
           strings -n 8 "$ours" | grep -E '^(OBH|LKD)_[A-Z0-9_]+$' | sort -u > env-ours.txt
-          diff env-pre.txt env-ours.txt && echo "engine settings: same set as the prebuilt"
+          # OBH_GAME_EXE is ours (engine-patches/fex-game-exe.patch); every other setting must match the prebuilt.
+          grep -vx OBH_GAME_EXE env-ours.txt | diff env-pre.txt -
+          echo "engine settings: same set as the prebuilt"
+          grep -qx OBH_GAME_EXE env-ours.txt || echo "OBH_GAME_EXE not in this build (no engine patches applied)"
           strings -n 8 "$ours" | grep -c "RocketLeague" || true
 
       - name: Package

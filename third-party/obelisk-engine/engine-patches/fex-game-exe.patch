@@ -1,0 +1,61 @@
+diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
+index 6da666917..ba6a864dd 100644
+--- a/FEXCore/Source/Interface/Core/Core.cpp
++++ b/FEXCore/Source/Interface/Core/Core.cpp
+@@ -573,6 +573,27 @@ std::map<const void*, std::string> ObhCtxName;
+ thread_local char ObhCurrentName[32];
+ extern "C" const char* obh_ctx_current_name(void) { return ObhCurrentName[0] ? ObhCurrentName : nullptr; }
+ static bool ObhCensus() { static const bool On = [] { const char* E = getenv("OBH_ARENA_CENSUS"); return E && *E == '1'; }(); return On; }
++// MrBouza fork (14 Dec 2026): OBH_GAME_EXE names the game's program (file name, case ignored; several names may be
++// separated by ';'). Unset or empty: RocketLeague.exe, as before. A Linux task name (comm) is cut to 15 characters, so a
++// 15-character name also matches a longer configured name that starts with it.
++static bool obh_is_game_name(const char* Name, size_t Len) {
++  if (!Name || Len == 0) return false;
++  static const std::string Names = [] {
++    const char* E = getenv("OBH_GAME_EXE");
++    return std::string(E && *E ? E : "RocketLeague.exe");
++  }();
++  for (size_t From = 0; From <= Names.size();) {
++    size_t End = Names.find(';', From);
++    if (End == std::string::npos) End = Names.size();
++    const size_t N = End - From;
++    if (N > 0 && ((N == Len && strncasecmp(Name, Names.data() + From, N) == 0) ||
++                  (Len == 15 && N > 15 && strncasecmp(Name, Names.data() + From, 15) == 0))) {
++      return true;
++    }
++    From = End + 1;
++  }
++  return false;
++}
+ extern "C" void obh_ctx_role(const void* Context, const char* Name) {
+   if (ObhCensus() && Name && *Name) {
+     std::lock_guard<std::mutex> Lock(ObhRoleLock);
+@@ -580,13 +601,13 @@ extern "C" void obh_ctx_role(const void* Context, const char* Name) {
+     if (N != Name) N = Name;
+   }
+   // comm Linux tronqué à 15 caractères : « RocketLeague.ex ».
+-  const bool Game = strcasecmp(Name, "RocketLeague.exe") == 0 || (strlen(Name) == 15 && strncasecmp(Name, "RocketLeague.exe", 15) == 0);
+-  if (!Game) return;
++  // MrBouza fork (14 Dec 2026): the game's program is OBH_GAME_EXE (default RocketLeague.exe), not a fixed name.
++  if (!obh_is_game_name(Name, Name ? strlen(Name) : 0)) return;
+   ObhGameCtx.store(Context, std::memory_order_release);
+   std::lock_guard<std::mutex> Lock(ObhRoleLock);
+   if (!ObhIsGame[Context]) {
+     ObhIsGame[Context] = true;
+-    fprintf(stderr, "[plafonds] contexte %p : RocketLeague.exe, sans plafond\n", Context);
++    fprintf(stderr, "[plafonds] contexte %p : %s, sans plafond\n", Context, Name);
+   }
+ }
+ extern "C" size_t obh_ctx_limit(const void* Context) {
+@@ -1218,8 +1239,9 @@ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_
+   if (Region) {
+     const std::string_view Path = Region->FileInfo.Filename;
+     const auto Base = Path.substr(Path.find_last_of("/\\") + 1);
+-    if (Base.size() == 16 && strncasecmp(Base.data(), "RocketLeague.exe", 16) == 0) {
+-      obh_ctx_role(static_cast<FEXCore::Context::Context*>(this), "RocketLeague.exe");
++    if (obh_is_game_name(Base.data(), Base.size())) {
++      const std::string Name(Base);
++      obh_ctx_role(static_cast<FEXCore::Context::Context*>(this), Name.c_str());
+     }
+   }
+ 
