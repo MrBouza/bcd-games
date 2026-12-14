@@ -569,6 +569,9 @@ final class ObeliskLinuxSession: ObservableObject {
             case "$line" in MADEIRA_STEAM_HOST_*=*|MADEIRA_DOCK_*=*) export "$line" ;; esac
         done < "$steam_env"
         rm -f -- "$steam_env"
+        # Voile's Wine is Proton's: without this, its lsteamclient takes over Valve's Windows client and looks for a Linux
+        # Steam (an assertion in steamclient_main.c). voile-wine's loader also gates its tier0/vstdlib redirect on it.
+        export PROTON_DISABLE_LSTEAMCLIENT=1
         pf="$WINEPREFIX/drive_c/Program Files (x86)"
         mkdir -p "$pf" "$WINEPREFIX/drive_c/windows/system32"
         if [ ! -L "$pf/Steam" ]; then
@@ -603,7 +606,12 @@ final class ObeliskLinuxSession: ObservableObject {
             wait "$game"; status=$?
             echo "[linux-game] launcher ended, status $status; waiting for the stop request" >&2
             # BCD Dock's report: numbered fields only ("[steam-host] <round> <field>=<number>"), no names or tokens.
-            [ -f "$WINEPREFIX/drive_c/madeira-dock.txt" ] && grep '^\\[steam-host\\] ' "$WINEPREFIX/drive_c/madeira-dock.txt" | head -400 >&2
+            if [ -f "$WINEPREFIX/drive_c/madeira-dock.txt" ]; then
+                n=0
+                while IFS= read -r line && [ $n -lt 400 ]; do
+                    case "$line" in "[steam-host] "*) echo "$line" >&2; n=$((n+1)) ;; esac
+                done < "$WINEPREFIX/drive_c/madeira-dock.txt"
+            fi
         fi
         if [ -e "$stop_file" ]; then /opt/wine/bin/wineserver -k; break; fi
         sleep 1
