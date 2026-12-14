@@ -19,7 +19,8 @@ concurrency:
 jobs:
   core:
     if: github.repository == 'MrBouza/bcd-games'
-    runs-on: macos-26
+    # macos-26 (arm64) could not get a runner twice on 14 Dec (capacity); Intel builds for iOS the same way.
+    runs-on: macos-15-intel
     timeout-minutes: 240
     env:
       KIT: ${{ github.workspace }}/third-party/obelisk-engine/source
