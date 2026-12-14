@@ -35,6 +35,9 @@ struct ObeliskLinuxGame {
     let height: Int
     /// JIT arena size in MiB (Madeira: 768 for Rocket League).
     let arenaMB: Int
+    /// A Steam game through BCD Dock (ObeliskLinuxSteamRoute): `folder` is Wine iOS's C: drive, mounted writable at /opt/game
+    /// (Valve's client writes in its folder), and the launch script starts dockhost.exe instead of `program`.
+    var steam = false
 }
 
 final class ObeliskLinuxSession: ObservableObject {
@@ -556,7 +559,39 @@ final class ObeliskLinuxSession: ObservableObject {
         echo "complète créée par Wine $(date -u +%Y-%m-%dT%H:%M:%SZ)" > /home/user/prefix.etat
         echo "[linux-game] prefix created" >&2
     fi
-    cd "$(dirname "$exe")"
+    steam_env=/home/user/.obelisk-steam-env
+    workdir=$(dirname "$exe")
+    if [ -f "$steam_env" ]; then
+        # A Steam game through BCD Dock: Valve's client in Wine iOS's Steam folder (mounted at /opt/game), seen at the same
+        # C:\\Program Files (x86)\\Steam path, and dockhost.exe, which signs in with the one-use transfer and asks Valve's
+        # client to start the game. The file holds Dock's settings only (no credential).
+        while IFS= read -r line; do
+            case "$line" in MADEIRA_STEAM_HOST_*=*|MADEIRA_DOCK_*=*) export "$line" ;; esac
+        done < "$steam_env"
+        rm -f -- "$steam_env"
+        pf="$WINEPREFIX/drive_c/Program Files (x86)"
+        mkdir -p "$pf" "$WINEPREFIX/drive_c/windows/system32"
+        if [ ! -L "$pf/Steam" ]; then
+            [ ! -e "$pf/Steam" ] || { echo "[linux-game] the prefix has its own Steam folder" >&2; exit 4; }
+            ln -s "/opt/game/Program Files (x86)/Steam" "$pf/Steam" || { echo "[linux-game] Steam folder link failed" >&2; exit 4; }
+        fi
+        cp -f /home/user/.obelisk-dockhost.exe "$WINEPREFIX/drive_c/windows/system32/dockhost.exe" || { echo "[linux-game] dock host missing" >&2; exit 4; }
+        if [ ! -f "$WINEPREFIX/.obelisk-steam-reg" ]; then
+            root='C:\\Program Files (x86)\\Steam'
+            /opt/wine/bin/wine reg add 'HKLM\\Software\\Valve\\Steam' /v InstallPath /t REG_SZ /d "$root" /f /reg:64 &&
+            /opt/wine/bin/wine reg add 'HKLM\\Software\\Valve\\Steam' /v InstallPath /t REG_SZ /d "$root" /f /reg:32 &&
+            /opt/wine/bin/wine reg add 'HKCU\\Software\\Valve\\Steam' /v SteamPath /t REG_SZ /d "$root" /f &&
+            /opt/wine/bin/wine reg add 'HKCU\\Software\\Valve\\Steam' /v SteamExe /t REG_SZ /d "$root"'\\steam.exe' /f &&
+            /opt/wine/bin/wine reg add 'HKCU\\Software\\Valve\\Steam\\ActiveProcess' /v SteamClientDll /t REG_SZ /d "$root"'\\steamclient.dll' /f &&
+            /opt/wine/bin/wine reg add 'HKCU\\Software\\Valve\\Steam\\ActiveProcess' /v SteamClientDll64 /t REG_SZ /d "$root"'\\steamclient64.dll' /f ||
+                { echo "[linux-game] Steam registry values not written" >&2; exit 4; }
+            touch "$WINEPREFIX/.obelisk-steam-reg"
+        fi
+        echo "[linux-game] steam dock ready" >&2
+        exe='C:\\windows\\system32\\dockhost.exe'
+        workdir=/home/user
+    fi
+    cd "$workdir"
     /opt/wine/bin/wineserver -p0
     /opt/wine/bin/wine "$exe" "$@" &
     game=$!
@@ -567,6 +602,8 @@ final class ObeliskLinuxSession: ObservableObject {
         if [ -z "$status" ] && ! kill -0 "$game" 2>/dev/null; then
             wait "$game"; status=$?
             echo "[linux-game] launcher ended, status $status; waiting for the stop request" >&2
+            # BCD Dock's report: numbered fields only ("[steam-host] <round> <field>=<number>"), no names or tokens.
+            [ -f "$WINEPREFIX/drive_c/madeira-dock.txt" ] && grep '^\\[steam-host\\] ' "$WINEPREFIX/drive_c/madeira-dock.txt" | head -400 >&2
         fi
         if [ -e "$stop_file" ]; then /opt/wine/bin/wineserver -k; break; fi
         sleep 1
@@ -649,6 +686,8 @@ final class ObeliskLinuxSession: ObservableObject {
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: games.path) else { return }
         for name in names {
             unlink(gameHome(name).appendingPathComponent(".obelisk-args").path)
+            unlink(gameHome(name).appendingPathComponent(".obelisk-steam-env").path)
+            try? FileManager.default.removeItem(at: gameHome(name).appendingPathComponent(".obelisk-dock", isDirectory: true))
             try? FileManager.default.removeItem(at: gameHome(name).appendingPathComponent(".obelisk-ovt", isDirectory: true))
         }
     }
@@ -777,7 +816,7 @@ final class ObeliskLinuxSession: ObservableObject {
                     throw Failure.message("A Linux mount path contains a separator: \(path)")
                 }
                 let guestBind = guest.map { ";/opt/obelisk=\($0.path):ro" } ?? ""
-                setenv("FEXDARWIN_BIND", "/opt/wine=\(wine.path):ro;/home/user=\(home.path);/opt/game=\(game.folder.path):ro;"
+                setenv("FEXDARWIN_BIND", "/opt/wine=\(wine.path):ro;/home/user=\(home.path);/opt/game=\(game.folder.path)\(game.steam ? "" : ":ro");"
                        + "/run/obelisk=\(socketDirectory)\(guestBind)", 1)
                 Self.applyGameEnvironment()
                 setenv("FEXDARWIN_TRACE", "0", 1)
@@ -1177,6 +1216,114 @@ struct ObeliskLinuxDesktopView: View {
         }
         if !current.isEmpty { parts.append(current) }
         return parts
+    }
+}
+
+/// A Steam game under Wine Linux, through BCD Dock (MadeiraDock.swift, madeira-dock's dockhost.exe): the same x86-64 host and Valve's
+/// own client files Wine iOS uses, in the game's Linux prefix. Valve's client signs in, checks the licence and starts the game; nothing
+/// of Steam, its DRM or the game is changed. The game's install stays where Wine iOS has it (its Steam folder, mounted writable).
+@MainActor enum ObeliskLinuxSteamRoute {
+    /// Starts the game, or returns a message saying why it cannot.
+    static func play(_ entry: LibraryEntry, failed: @escaping (String) -> Void) {
+        guard let appID = entry.steamAppID else { return }
+        guard !entry.startsSteamGameDirectly else {
+            failed("Wine Linux starts Steam games through BCD Dock. In Game details › Steam, start the game through Steam, then press Play."); return
+        }
+        guard let game = MadeiraDock.games(drive: MadeiraDock.drive).first(where: { $0.id == appID }) else {
+            failed("Steam doesn't show this game as installed anymore. Refresh the library, then try again."); return
+        }
+        guard MadeiraDock.clientInstalled else {
+            failed("Wine Linux uses BCD Dock's Steam client files. Download them for BCD Dock first, then try again."); return
+        }
+        let dockhost = Bundle.main.bundleURL.appendingPathComponent("arm64ec-windows/dockhost.exe")
+        guard FileManager.default.fileExists(atPath: dockhost.path) else { failed("This build has no BCD Dock host (dockhost.exe)."); return }
+        guard SteamSignIn.isSignedIn else { failed("BCD Dock needs a Steam sign-in. Sign in to Steam in BCD first."); return }
+        let key = "steam-\(appID)"
+        let size = entry.resolution.split(separator: "x").compactMap { Int($0) }
+        let linux = ObeliskLinuxGame(key: key, title: game.name, folder: MadeiraDock.drive,
+                                     program: SteamRuntimeFiles.relativeRoot + "/steamclient64.dll", arguments: [],
+                                     width: size.count == 2 ? size[0] : 1280, height: size.count == 2 ? size[1] : 720,
+                                     arenaMB: 768, steam: true)
+        if let problem = ObeliskLinuxSession.missing(for: linux) { failed(problem); return }
+        for path in [MadeiraDock.drive.path] where path.contains(";") || path.contains("=") || path.contains(":") {
+            failed("Wine iOS's drive path can't be mounted under Wine Linux."); return
+        }
+        LogStore.shared.log("[obelisk-linux] play steam app=\(appID) through BCD Dock")
+        Task { @MainActor in
+            // As startDock: the launch entry, then the app's own Steam connection closes, so the account's one online
+            // sign-in is Valve's client's (it stays closed until BCD restarts, which Wine Linux needs anyway).
+            let options = await SteamOwnedLibrary.shared.launchOptions(appID: appID)
+            let installFolder = MadeiraDock.drive.appendingPathComponent(game.library + "/common/" + game.installDir)
+            let dockLaunch = SteamDirectStart.dockLaunch(chosen: entry.steamLaunchOption, options: options, installFolder: installFolder)
+            for line in dockLaunch.lines { LogStore.shared.log(line) }
+            await SteamOwnedLibrary.shared.prepareDock()
+            do {
+                guard let signIn = SteamSignIn.credentialsForDock() else {
+                    throw DockError.message("BCD Dock needs a Steam sign-in. Sign in to Steam in BCD first.")
+                }
+                MadeiraDock.configure(game, launchOption: dockLaunch.index, arguments: entry.arguments)
+                try ObeliskLinuxSession.prepareSteam(key: key, dockhost: dockhost, account: signIn.accountName,
+                                                     token: signIn.refreshToken, appID: appID)
+            } catch {
+                ObeliskLinuxSession.removeGameArguments()
+                SteamOwnedLibrary.shared.dockEnded()
+                failed(error.localizedDescription); return
+            }
+            ObeliskLinuxSession.shared.startGame(linux)
+            if !ObeliskLinuxSession.shared.running {
+                ObeliskLinuxSession.removeGameArguments()
+                SteamOwnedLibrary.shared.dockEnded()
+                failed(ObeliskLinuxSession.shared.status)
+            }
+        }
+    }
+}
+
+extension ObeliskLinuxSession {
+    /// Dock's settings as BCD Dock sets them for Wine iOS (MadeiraDock.configure), passed to the guest in a file. No credential.
+    static let steamSettings = [
+        "MADEIRA_STEAM_HOST_PROBE", "MADEIRA_STEAM_HOST_SESSION", "MADEIRA_STEAM_HOST_LOGIN", "MADEIRA_STEAM_HOST_LAUNCH",
+        "MADEIRA_STEAM_HOST_APPID", "MADEIRA_STEAM_HOST_LAUNCH_OPTION", "MADEIRA_STEAM_HOST_ARGUMENTS",
+        "MADEIRA_STEAM_HOST_CLIENT_DIR", "MADEIRA_STEAM_HOST_EXPECTED_INSTALL", "MADEIRA_STEAM_HOST_LOG", "MADEIRA_STEAM_HOST_CEG",
+        "MADEIRA_DOCK_OFFLINE", "MADEIRA_DOCK_PERSONA_STATE",
+    ]
+
+    /// Puts what a Steam start needs in the game's Linux home: dockhost.exe, the one-use sign-in transfer (Dock's MDOCK001
+    /// format, created exclusively, 0600, in a 0700 folder; Dock opens it delete-on-close), and Dock's settings. Nothing is logged
+    /// but counts. The transfer and settings are also removed at the session's end (removeGameArguments).
+    static func prepareSteam(key: String, dockhost: URL, account: String, token: String, appID: Int) throws {
+        let fm = FileManager.default
+        let home = gameHome(key)
+        try fm.createDirectory(at: home, withIntermediateDirectories: true)
+        let host = home.appendingPathComponent(".obelisk-dockhost.exe")
+        try? fm.removeItem(at: host)
+        try fm.copyItem(at: dockhost, to: host)
+        var data = try MadeiraDock.envelope(account: account, token: token, steamID: MadeiraDock.subject(token), appID: appID)
+        defer { data.resetBytes(in: data.startIndex..<data.endIndex) }
+        let folder = home.appendingPathComponent(".obelisk-dock", isDirectory: true)
+        try? fm.removeItem(at: folder)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        let transfer = folder.appendingPathComponent("launch.auth")
+        let fd = open(transfer.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw DockError.message("BCD couldn't write the private sign-in transfer for Dock (\(errno)).") }
+        let written = data.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
+        fsync(fd); close(fd)
+        guard written == data.count else {
+            try? fm.removeItem(at: folder)
+            throw DockError.message("The sign-in transfer for Dock was not fully written.")
+        }
+        var lines: [String] = []
+        for name in steamSettings {
+            guard let raw = getenv(name) else { continue }
+            let value = String(cString: raw)
+            guard !value.contains("\n"), !value.contains("\r") else { continue }
+            lines.append(name + "=" + value)
+        }
+        lines.append("MADEIRA_DOCK_AUTH_FILE=Z:\\home\\user\\.obelisk-dock\\launch.auth")
+        let settings = home.appendingPathComponent(".obelisk-steam-env")
+        unlink(settings.path)
+        try writeArguments(lines, to: settings)
+        LogStore.shared.log("[obelisk-linux] steam app=\(appID): dock host, sign-in transfer and \(lines.count) settings ready")
     }
 }
 
@@ -1630,12 +1777,14 @@ extension ObeliskLinuxSession {
 extension BCDGamePageLive {
     /// The Wine Linux section of an Epic game that BCD installed, in a build with the engine.
     func wineLinuxGroup(_ game: BCDGame, _ entry: LibraryEntry) -> BCDGameSettingGroup? {
-        guard game.store == .epic, ObeliskLinuxSession.bundled, let record = BCDEpic.shared.record(forEntry: entry.id) else { return nil }
+        guard ObeliskLinuxSession.bundled, let key = wineLinuxKey(game, entry) else { return nil }
         let on = ObeliskLinuxEpicRoute.wants(entry)
+        let note = entry.steamAppID != nil
+            ? "Experimental: starts the game in the Linux engine (Linux Wine on FEX) through BCD Dock, with Valve's own Steam client signing in and starting it. Open BCD fresh with JIT on, then press Play. Off, the game starts with Wine iOS as before."
+            : "Starts the game in the Linux engine (Linux Wine on FEX), where an Easy Anti-Cheat that supports Linux runs unmodified. Rocket League is the game it was proven with. Open BCD fresh with JIT on, then press Play. Off, the game starts with Wine iOS as before."
         var settings = [BCDGameSetting(id: "winelinux.engine", title: "Start with Wine Linux", kind: .toggle,
-                                       value: on ? "1" : "0", defaultValue: "0",
-                                       note: "Starts the game in the Linux engine (Linux Wine on FEX), where an Easy Anti-Cheat that supports Linux runs unmodified. Rocket League is the game it was proven with. Open BCD fresh with JIT on, then press Play. Off, the game starts with Wine iOS as before.")]
-        let prefix = ObeliskLinuxSession.gameHome(record.app).appendingPathComponent("prefix", isDirectory: true)
+                                       value: on ? "1" : "0", defaultValue: "0", note: note)]
+        let prefix = ObeliskLinuxSession.gameHome(key).appendingPathComponent("prefix", isDirectory: true)
         if FileManager.default.fileExists(atPath: prefix.path) {
             settings.append(BCDGameSetting(id: "winelinux.reset", title: "Reset Linux prefix", kind: .action,
                                            note: "Deletes the game's Linux Wine prefix (its Windows settings under Wine Linux). Wine makes a new one at the next start, which takes about a minute. The game's files stay; saves kept in the prefix go.",
@@ -1649,6 +1798,13 @@ extension BCDGamePageLive {
                                    headline: on ? "Starts with Wine Linux" : "Off")
     }
 
+    /// The key of the game's Linux home: an installed Epic game's app name, or a Steam game's "steam-<App ID>"; nil for any other game.
+    private func wineLinuxKey(_ game: BCDGame, _ entry: LibraryEntry) -> String? {
+        if game.store == .epic, let record = BCDEpic.shared.record(forEntry: entry.id) { return record.app }
+        if let appID = entry.steamAppID { return "steam-\(appID)" }
+        return nil
+    }
+
     /// The Wine Linux section's rows; false for any other row.
     func wineLinuxSet(_ setting: String, to value: String, for game: BCDGame) -> Bool {
         guard setting.hasPrefix("winelinux.") else { return false }
@@ -1658,8 +1814,8 @@ extension BCDGamePageLive {
             // Written as 1 or 0 in the game's own file, which wins over a line typed into its config by hand.
             setLine(game, "env.BCD_WINE_LINUX", value == "1" ? "1" : "0")
         case "winelinux.reset":
-            guard !ObeliskLinuxSession.shared.requiresRestart, let record = BCDEpic.shared.record(forEntry: entry.id) else { return true }
-            ObeliskLinuxSession.resetPrefix(record.app)
+            guard !ObeliskLinuxSession.shared.requiresRestart, let key = wineLinuxKey(game, entry) else { return true }
+            ObeliskLinuxSession.resetPrefix(key)
         default:
             break
         }

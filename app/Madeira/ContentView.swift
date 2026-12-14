@@ -1590,7 +1590,7 @@ struct ContentView: View {
         // madeira-bcd: what this device's GPU or CPU cannot run is refused here, before JIT is
         // asked for (DeviceCapability.swift); A14 and later devices always pass.
         if let refusal = DeviceCapability.libraryRefusal(entry) { library.error = refusal; return }
-        // MrBouza fork (2026-12-12): an Epic game whose config says env.BCD_WINE_LINUX = 1 runs in Obelisk's Linux engine
+        // MrBouza fork (2026-12-12): an Epic or Steam game whose config says env.BCD_WINE_LINUX = 1 runs in Obelisk's Linux engine
         // (ObeliskLinuxBCD.swift), JIT first. Every other game takes the path below, unchanged.
         if ObeliskLinuxEpicRoute.wants(entry) {
             guard ObeliskLinuxSession.bundled else { library.error = "This build has no Wine Linux engine. Remove env.BCD_WINE_LINUX from the game's config."; return }
@@ -1601,7 +1601,12 @@ struct ContentView: View {
                 library.error = "A game already ran in this session. Close BCD fully and open it again, then start this game first."; return
             }
             guard jitReadyForLaunch(entry: entry.id, then: { launchLibraryEntry(entry) }) else { return }
-            ObeliskLinuxEpicRoute.play(entry) { message in library.error = message }
+            if entry.steamAppID != nil {
+                // A Steam game: through BCD Dock in the Linux engine (ObeliskLinuxSteamRoute).
+                ObeliskLinuxSteamRoute.play(entry) { message in library.error = message }
+            } else {
+                ObeliskLinuxEpicRoute.play(entry) { message in library.error = message }
+            }
             return
         }
         // madeira-bcd: a game seen for the first time starts with Madeira's recommended
