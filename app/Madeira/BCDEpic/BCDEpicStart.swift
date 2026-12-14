@@ -111,7 +111,7 @@ extension BCDEpic {
             do {
                 let credentials = try await api.credentials(namespace: namespace, catalogItemId: catalogItem, needsOwnership: token)
                 starting = nil
-                guard LibraryModel.shared.current == nil, wine_process_is_running() == 0, wineserver_is_running() == 0 else {
+                guard LibraryModel.shared.current == nil, wine_process_is_running() == 0, wineserver_is_running() == 0, !ObeliskLinuxSession.engineRunning else {
                     BCDEpicLog.write("[epic-launch] start dropped reason=session-running")
                     return
                 }
@@ -145,7 +145,7 @@ extension BCDEpic {
         promptEntry = nil
         BCDEpicPromptModel.shared.ask = nil
         guard let retry, let entry, id == "retry" || id == "offline" else { return }
-        guard LibraryModel.shared.current == nil, wine_process_is_running() == 0, wineserver_is_running() == 0 else { return }
+        guard LibraryModel.shared.current == nil, wine_process_is_running() == 0, wineserver_is_running() == 0, !ObeliskLinuxSession.engineRunning else { return }
         if id == "offline" {
             offlineOnce = entry
             BCDEpicLog.write("[epic-launch] play offline chosen")

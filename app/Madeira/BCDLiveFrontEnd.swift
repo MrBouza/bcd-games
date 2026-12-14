@@ -152,7 +152,7 @@ struct BCDLiveFrontEnd: View {
                 // setup or another alert; OK is the only button.
                 .alert("Update available", isPresented: Binding<Bool>(
                     get: {
-                        guard !BCDDuoFeatures.active, update.message != nil, library.current == nil, !onboarding.presented else { return false }
+                        guard !BCDDuoFeatures.active, update.message != nil, library.current == nil, !ObeliskLinuxSession.engineRunning, !onboarding.presented else { return false }
                         guard library.error == nil, steam.error == nil, memory.message == nil else { return false }
                         return live.sheet == nil && live.graphicsTip == nil
                     },
@@ -281,7 +281,7 @@ struct BCDLiveFrontEnd: View {
         if let value = library.cloudNotice { return "cloud:\(value.appID):\(value.kind):" + value.title + value.message }
         if live.graphicsTip != nil { return "graphics" }
         if library.current == nil, let value = memory.message { return "memory:" + value }
-        if library.current == nil, live.sheet == nil, let value = update.message { return "update:" + value }
+        if library.current == nil, !ObeliskLinuxSession.engineRunning, live.sheet == nil, let value = update.message { return "update:" + value }
         return ""
     }
 
@@ -344,7 +344,7 @@ struct BCDLiveFrontEnd: View {
         } else if library.current == nil, let message = memory.message {
             let dismiss = { if memory.message == message { memory.message = nil } }
             show(memory.title, message, [item("ok", "OK", checked: true, run: dismiss)], cancel: dismiss)
-        } else if library.current == nil, let message = update.message {
+        } else if library.current == nil, !ObeliskLinuxSession.engineRunning, let message = update.message {
             let dismiss = { if update.message == message { update.message = nil } }
             show("Update available", message, [item("ok", "OK", checked: true, run: dismiss)], cancel: dismiss)
         }

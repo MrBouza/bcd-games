@@ -110,7 +110,7 @@ extension BCDGamePageLive {
     }
 
     nonisolated static var sessionRunning: Bool {
-        wine_process_is_running() != 0 || wineserver_is_running() != 0
+        wine_process_is_running() != 0 || wineserver_is_running() != 0 || ObeliskLinuxSession.engineRunning
     }
 
     /// The Library section's extra row: a game with a program of its own and no store picture or cover of its own. The program on the

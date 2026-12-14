@@ -34,7 +34,7 @@ import Foundation
 
     func sessionBlocker() -> String? {
         let library = LibraryModel.shared
-        if library.current != nil || wine_process_is_running() != 0 || wineserver_is_running() != 0 {
+        if library.current != nil || wine_process_is_running() != 0 || wineserver_is_running() != 0 || ObeliskLinuxSession.engineRunning {
             return "Another session is still running."
         }
         // One Wine session per run of BCD (ContentView.launchLibraryEntry): ask for the restart now, before anything is downloaded.

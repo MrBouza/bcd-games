@@ -65,7 +65,7 @@ import Foundation
 
     private func persist() { BCDEpicCloudStore.save(records, to: Self.storeURL) }
 
-    private var sessionRunning: Bool { LibraryModel.shared.current != nil || wine_process_is_running() != 0 || wineserver_is_running() != 0 }
+    private var sessionRunning: Bool { LibraryModel.shared.current != nil || wine_process_is_running() != 0 || wineserver_is_running() != 0 || ObeliskLinuxSession.engineRunning }
 
     // MARK: What a run needs
 

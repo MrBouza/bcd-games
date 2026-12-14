@@ -21,7 +21,7 @@ import Foundation
 
     var blocked: String? {
         let library = LibraryModel.shared
-        let running = wine_process_is_running() != 0 || wineserver_is_running() != 0 || library.current != nil || library.launching
+        let running = wine_process_is_running() != 0 || wineserver_is_running() != 0 || library.current != nil || library.launching || ObeliskLinuxSession.engineRunning
         return running ? "Quit the game first: the registry is in use while a game runs." : nil
     }
 

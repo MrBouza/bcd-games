@@ -12,6 +12,12 @@ struct MadeiraApp: App {
     @UIApplicationDelegateAdaptor(BCDOrientationDelegate.self) private var orientationDelegate
 
     init() {
+        // Wine Linux: Settings › Graphics › Experimental offers Wine Linux when this build carries its engine.
+        if ObeliskLinuxSession.bundled {
+            BCDEngineHooks.wineLinux = { ObeliskLinuxSession.presentDiagnostics() }
+            // An Easy Anti-Cheat game installs only where Wine Linux can start it (iOS 27.2 or later).
+            BCDEpicRules.allowsLinuxEasyAntiCheat = ObeliskLinuxSession.unsupportedReason == nil
+        }
         // madeira-bcd: the Metal Performance HUD's performance insights (the
         // notes that stack up left of its panel: shader compiles, similar render
         // passes, blit encoders) cover the game. Off unless bcd.cfg says

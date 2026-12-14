@@ -633,7 +633,7 @@ struct BCDTouchEditorHost: View {
 
     var canChangeExternalDrives: Bool {
         // A download, a cloud sync or a Workshop job only keeps a drive from being removed (ExternalDrives.remove says so).
-        !externalGamesBusy && !deletingDriveFolder && wine_process_is_running() == 0 && LibraryModel.shared.current == nil && GameMover.shared.moving == nil
+        !externalGamesBusy && !deletingDriveFolder && wine_process_is_running() == 0 && LibraryModel.shared.current == nil && !ObeliskLinuxSession.engineRunning && GameMover.shared.moving == nil
             && !savesBusy && !addingGames && !model.busy
     }
 
@@ -863,7 +863,7 @@ struct BCDTouchEditorHost: View {
     // MARK: - Permanent drive_c folder deletion
 
     static func storageBusyReason() -> String? {
-        if wine_process_is_running() != 0 || wineserver_is_running() != 0 || LibraryModel.shared.current != nil {
+        if wine_process_is_running() != 0 || wineserver_is_running() != 0 || LibraryModel.shared.current != nil || ObeliskLinuxSession.engineRunning {
             return "Close the running game first."
         }
         if GameMover.shared.moving != nil {

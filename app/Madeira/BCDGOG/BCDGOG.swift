@@ -86,7 +86,7 @@ import Foundation
         installs = BCDGOGInstall.loadRecords(Self.folder)
         let queue = self.queue
         queue.register(self)
-        queue.sessionRunning = { LibraryModel.shared.current != nil || wine_process_is_running() != 0 || wineserver_is_running() != 0 }
+        queue.sessionRunning = { LibraryModel.shared.current != nil || wine_process_is_running() != 0 || wineserver_is_running() != 0 || ObeliskLinuxSession.engineRunning }
         queue.otherDownloadActive = { SteamOwnedLibrary.shared.hasActiveDownload }
         BCDContentBackground.shared.attach(queue)
         // @Published sends before the value is stored: look on the next turn of the main queue.
@@ -268,7 +268,7 @@ import Foundation
     private func enqueueInstalled(_ id: String, _ kind: BCDGOGJobKind) {
         guard Self.enabled, BCDGOGCatalog.validID(id), let record = installs[id] else { return }
         guard signedIn else { tell(BCDGOGError.signedOut.errorDescription!); return }
-        guard LibraryModel.shared.current == nil, wine_process_is_running() == 0 else { tell("Close the game first."); return }
+        guard LibraryModel.shared.current == nil, wine_process_is_running() == 0, !ObeliskLinuxSession.engineRunning else { tell("Close the game first."); return }
         start()
         if queue.job(key(id)) == nil || !queue.hasPartial(key(id)) { requested[id] = kind }
         BCDContentLog.write("[gog-install] \(requested[id]?.rawValue ?? kind.rawValue) asked product=\(id)")
@@ -391,7 +391,7 @@ import Foundation
     func uninstall(_ id: String) {
         if queue.job(key(id)) != nil { queue.cancel(key(id)) }
         guard let record = installs[id] else { return }
-        guard LibraryModel.shared.current == nil, wine_process_is_running() == 0 else {
+        guard LibraryModel.shared.current == nil, wine_process_is_running() == 0, !ObeliskLinuxSession.engineRunning else {
             tell("Close the game before uninstalling it.")
             return
         }

@@ -73,7 +73,7 @@ import SwiftUI
     }
 
     private static var sessionRunning: Bool {
-        LibraryModel.shared.current != nil || wine_process_is_running() != 0 || wineserver_is_running() != 0
+        LibraryModel.shared.current != nil || wine_process_is_running() != 0 || wineserver_is_running() != 0 || ObeliskLinuxSession.engineRunning
     }
 
     // MARK: - The card

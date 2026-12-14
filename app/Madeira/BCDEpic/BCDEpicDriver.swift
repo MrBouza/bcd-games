@@ -31,7 +31,7 @@ extension BCDEpic: BCDContentDriver {
         guard Self.installEnabled else { return }
         let queue = self.queue
         queue.register(self)
-        queue.sessionRunning = { LibraryModel.shared.current != nil || wine_process_is_running() != 0 || wineserver_is_running() != 0 }
+        queue.sessionRunning = { LibraryModel.shared.current != nil || wine_process_is_running() != 0 || wineserver_is_running() != 0 || ObeliskLinuxSession.engineRunning }
         queue.otherDownloadActive = { SteamOwnedLibrary.shared.hasActiveDownload }
         BCDContentBackground.shared.attach(queue)
         // @Published sends before the value is stored: look on the next turn of the main queue.
@@ -179,7 +179,7 @@ extension BCDEpic: BCDContentDriver {
     func uninstall(_ app: String) {
         if queue.job(key(app)) != nil { queue.cancel(key(app)) }
         guard let record = installs[app] else { return }
-        guard LibraryModel.shared.current == nil, wine_process_is_running() == 0 else {
+        guard LibraryModel.shared.current == nil, wine_process_is_running() == 0, !ObeliskLinuxSession.engineRunning else {
             tell("Close the game before uninstalling it.")
             return
         }
