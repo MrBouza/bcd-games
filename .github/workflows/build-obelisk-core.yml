@@ -17,6 +17,14 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Free Linux probe (14 Dec): tells a macOS capacity problem from an account-wide one when the Mac job is not acquired.
+  runner-check:
+    if: github.repository == 'MrBouza/bcd-games'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: echo "hosted Linux runner acquired"
+
   core:
     if: github.repository == 'MrBouza/bcd-games'
     # macos-26 (arm64) could not get a runner twice on 14 Dec (capacity); Intel builds for iOS the same way.
