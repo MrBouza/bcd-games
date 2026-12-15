@@ -92,9 +92,14 @@ struct ObeliskLinuxGame {
            let name = path.split(separator: "/").last.map(String.init),
            URL(fileURLWithPath: name).pathExtension.lowercased() == "exe", let checked = gameNames(name) {
             result["OBH_GAME_EXE"] = checked
-            if result["OBH_CONTEXT_CAPS"] == steamDefaults["OBH_CONTEXT_CAPS"] { result["OBH_CONTEXT_CAPS"] = "32" }
+            if result["OBH_CONTEXT_CAPS"] == steamDefaults["OBH_CONTEXT_CAPS"] { result["OBH_CONTEXT_CAPS"] = "8" }
         }
-        if result["OBH_GAME_EXE"] != nil, result["OBH_SMC_GAME_NONE"] == nil { result["OBH_SMC_GAME_NONE"] = "0" }
+        if result["OBH_GAME_EXE"] != nil {
+            // Muck (Unity Mono): multi-block in the game ran memory away; off, plus 8 MiB caps, held 2-3 GB.
+            if result["OBH_MULTIBLOCK"] == nil { result["OBH_MULTIBLOCK"] = "0" }
+            // Skipping self-modifying-code checks is only safe for some games: per game, through env.OBH_SMC_GAME_NONE = 1.
+            if result["OBH_SMC_GAME_NONE"] == nil { result["OBH_SMC_GAME_NONE"] = "0" }
+        }
         return result
     }
 }
