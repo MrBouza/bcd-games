@@ -185,12 +185,21 @@ def link(name, made, minimum, flags, output):
     response = objects / f"{name}.link"
     response.write_text("\n".join(f'"{o}"' for o in made))
     runtime = shlex.split(env.get("HINOKI_EXTRA_LDFLAGS", ""))
-    run([f"{clang_bin}/clang++", "-target", f"arm64-apple-ios{minimum}", "-isysroot", sdk, "-fuse-ld=lld", f"--ld-path={linker}",
+    command = [f"{clang_bin}/clang++", "-target", f"arm64-apple-ios{minimum}", "-isysroot", sdk, "-fuse-ld=lld", f"--ld-path={linker}",
          "-fobjc-arc", "-fobjc-link-runtime", f"-L{sdk}/usr/lib/swift", f"-L{resources}/iphoneos", "-Xlinker", "-rpath", "-Xlinker", "/usr/lib/swift",
          "-Xlinker", "-adhoc_codesign", "-Xlinker", "-dead_strip", "-Xlinker", "-export_dynamic",
          # libwineserver.a and libntdll_unix.a both define a few functions: Apple's linker accepts that when the copy is unused
-         "-Xlinker", "--dead-strip-duplicates", f"@{response}", *flags, *runtime, "-o", output],
-        f"{name}: linking")
+         "-Xlinker", "--dead-strip-duplicates", "-Xlinker", "--error-limit=0", f"@{response}", *flags, *runtime, "-o", output]
+    print(f"== {name}: linking", flush=True)
+    result = subprocess.run([str(c) for c in command], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    log = work / f"{name}-link.log"
+    log.write_text(result.stdout)
+    if result.returncode:
+        # One warning per object about frameworks Apple keeps private hides the errors
+        lines = [line for line in result.stdout.splitlines() if "warning:" not in line]
+        errors = sum("error:" in line for line in lines)
+        print("\n".join(lines[:60]))
+        sys.exit(f"Stopped at: {name}: linking ({errors} errors; all of it is in ~/.cache/bcd-linux/work/{log.name})")
 
 
 def split(sources):
