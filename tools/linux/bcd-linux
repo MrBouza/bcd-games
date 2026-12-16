@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# MrBouza fork: builds BCD's app on Linux, in the same container as Hinoki's Linux build. See README.md.
+set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+repo="$(cd "$here/../.." && pwd)"
+cache="${BCD_LINUX_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/bcd-linux}"
+# The container and Apple's SDK are shared with Hinoki's build
+shared="${HINOKI_LINUX_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/hinoki-linux}"
+image=hinoki-linux
+
+usage() {
+    cat <<USAGE
+Usage: $(basename "$0") <command>
+
+  setup                   build the container (skip if you build Hinoki on this computer)
+  sdk <Xcode_*.xip>       take the iOS SDK out of an Xcode download (same)
+  parts <kit> <ipa>       the heavy parts GitHub built: the files bcd-linux-kit and bcd-fork-obelisk-unsigned-ipa
+                          from one run (as downloaded, .zip is fine)
+  build                   build the IPA into $repo/artifacts
+  shell                   a shell in the container
+  clean                   forget compiled files (the parts stay)
+USAGE
+}
+
+engine="${CONTAINER_ENGINE:-$(command -v podman || command -v docker || true)}"
+[[ -n "$engine" ]] || { echo "Install podman first (CachyOS: sudo pacman -S podman)." >&2; exit 1; }
+
+run() {
+    mkdir -p "$cache" "$shared/home"
+    local options=(--rm --security-opt label=disable -v "$repo:/src" -v "$cache:/cache" -v "$shared/home:/cache-home"
+        -w /src -e HOME=/cache-home -e XDG_CONFIG_HOME=/cache-home/.config -e JOBS)
+    [[ -t 0 && -t 1 ]] && options+=(-it)
+    if [[ "$(basename "$(readlink -f "$engine")")" == docker* ]]; then options+=(--user "$(id -u):$(id -g)"); fi
+    while [[ "${1:-}" == -v ]]; do options+=(-v "$2"); shift 2; done
+    "$engine" run "${options[@]}" "$image" "$@"
+}
+
+case "${1:-}" in
+    setup) "$engine" build -t "$image" "$here" ;;
+    sdk)
+        [[ -f "${2:-}" ]] || { echo "Give the path to Xcode_*.xip" >&2; exit 1; }
+        run -v "$(realpath "$2"):/xcode.xip:ro" xtool sdk install /xcode.xip --slim
+        ;;
+    parts)
+        [[ -f "${2:-}" && -f "${3:-}" ]] || { echo "Give both files: the kit, then the IPA" >&2; exit 1; }
+        python3 "$here/parts.py" "$2" "$3" "$cache/parts"
+        ;;
+    build)
+        [[ -f "$cache/parts/base.ipa" ]] || { echo "Run ./bcd-linux parts <kit> <ipa> first" >&2; exit 1; }
+        run bash -c 'source tools/linux/env.sh && exec python3 tools/linux/build.py'
+        ;;
+    shell) run bash ;;
+    clean) rm -rf "$cache/work" ;;
+    *) usage; [[ -z "${1:-}" || "${1:-}" == -h || "${1:-}" == --help ]] || exit 1 ;;
+esac
