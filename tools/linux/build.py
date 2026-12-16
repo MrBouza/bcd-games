@@ -174,7 +174,7 @@ def compile_swift(name, sources, minimum, extra=()):
     plugins = f"{platform}/Developer/usr/lib/swift/host/plugins#{platform}/Developer/usr/bin/swift-plugin-server"
     defines = ["-DDEBUG"] + (["-DBCD_SDK_IOS27_1"] if sdk_version.startswith("27.") else [])
     run([swiftc, "-target", f"arm64-apple-ios{minimum}", "-sdk", sdk, "-resource-dir", resources, "-external-plugin-path", plugins,
-         "-module-cache-path", work / "swift-modules", "-module-name", name, "-swift-version", "5", "-Onone", "-enable-testing",
+         "-module-cache-path", work / "swift-modules", "-module-name", name, "-swift-version", "5", "-Onone", "-enable-testing", "-enable-bare-slash-regex",
          "-parse-as-library", "-suppress-warnings", "-incremental", "-enable-batch-mode", "-j", jobs, "-output-file-map", map_file,
          "-Xfrontend", "-enable-cross-import-overlays", *defines, *extra, "-c", f"@{list_file}"],
         f"{name}: Swift ({len(sources)} files)")
@@ -187,7 +187,9 @@ def link(name, made, minimum, flags, output):
     runtime = shlex.split(env.get("HINOKI_EXTRA_LDFLAGS", ""))
     run([f"{clang_bin}/clang++", "-target", f"arm64-apple-ios{minimum}", "-isysroot", sdk, "-fuse-ld=lld", f"--ld-path={linker}",
          "-fobjc-arc", "-fobjc-link-runtime", f"-L{sdk}/usr/lib/swift", f"-L{resources}/iphoneos", "-Xlinker", "-rpath", "-Xlinker", "/usr/lib/swift",
-         "-Xlinker", "-adhoc_codesign", "-Xlinker", "-dead_strip", f"@{response}", *flags, *runtime, "-o", output],
+         "-Xlinker", "-adhoc_codesign", "-Xlinker", "-dead_strip", "-Xlinker", "-export_dynamic",
+         # libwineserver.a and libntdll_unix.a both define a few functions: Apple's linker accepts that when the copy is unused
+         "-Xlinker", "--dead-strip-duplicates", f"@{response}", *flags, *runtime, "-o", output],
         f"{name}: linking")
 
 
