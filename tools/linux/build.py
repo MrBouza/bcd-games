@@ -140,14 +140,14 @@ def compile_c(name, sources, minimum, extra=()):
     """Through ninja, which follows header changes"""
     out = objects / name
     out.mkdir(parents=True, exist_ok=True)
-    common = ["-target", f"arm64-apple-ios{minimum}", "-isysroot", sdk, "-O0", "-DDEBUG=1", "-fobjc-arc", "-fmodules",
-              f"-fmodules-cache-path={work}/modules", "-fstack-protector-strong", "-DOBJC_OLD_DISPATCH_PROTOTYPES=0", "-Wno-everything", *extra]
+    common = ["-target", f"arm64-apple-ios{minimum}", "-isysroot", sdk, "-O0", "-DDEBUG=1", "-fobjc-arc", "-fstack-protector-strong", "-DOBJC_OLD_DISPATCH_PROTOTYPES=0", "-Wno-everything", *extra]
     quote = lambda items: " ".join(shlex.quote(str(i)) for i in items).replace("$", "$$")  # noqa: E731
     lines = ["rule c", f"  command = {clang_bin}/clang {quote(common)} $flags -MMD -MF $out.d -c $in -o $out",
              "  depfile = $out.d", "  deps = gcc", "  description = $in", ""]
     made = []
     for path, flags in sources:
-        standard = {".c": ["-std=gnu17"], ".m": ["-std=gnu17"]}.get(path.suffix, ["-std=gnu++20", "-fcxx-modules"])
+        # C++ without modules: this clang is stricter than Apple's about what libc++'s modules show (FEX's fmt stops on std::declval)
+        standard = ["-std=gnu17", "-fmodules", f"-fmodules-cache-path={work}/modules"] if path.suffix in (".c", ".m") else ["-std=gnu++20"]
         target = out / (str(path.relative_to(tree.resolve())).replace("/", "_") + ".o")
         include = [f"-I{tree / i}" for i in includes]
         lines += [f"build {target}: c {path}", f"  flags = {quote([*standard, *include, *flags])}"]
