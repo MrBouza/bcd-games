@@ -8,6 +8,7 @@ import plistlib
 import re
 import shlex
 import shutil
+import struct
 import subprocess
 import sys
 import time
@@ -188,7 +189,6 @@ def link(name, made, minimum, flags, output):
     command = [f"{clang_bin}/clang++", "-target", f"arm64-apple-ios{minimum}", "-isysroot", sdk, "-fuse-ld=lld", f"--ld-path={linker}",
          "-fobjc-arc", "-fobjc-link-runtime", f"-L{sdk}/usr/lib/swift", f"-L{resources}/iphoneos", "-Xlinker", "-rpath", "-Xlinker", "/usr/lib/swift",
          "-Xlinker", "-adhoc_codesign", "-Xlinker", "-dead_strip", "-Xlinker", "-export_dynamic",
-         # libwineserver.a and libntdll_unix.a both define a few functions: Apple's linker accepts that when the copy is unused
          "-Xlinker", "--dead-strip-duplicates", "-Xlinker", "--error-limit=0", f"@{response}", *flags, *runtime, "-o", output]
     print(f"== {name}: linking", flush=True)
     result = subprocess.run([str(c) for c in command], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
@@ -200,6 +200,38 @@ def link(name, made, minimum, flags, output):
         errors = sum("error:" in line for line in lines)
         print("\n".join(lines[:60]))
         sys.exit(f"Stopped at: {name}: linking ({errors} errors; all of it is in ~/.cache/bcd-linux/work/{log.name})")
+
+
+def merge_duplicates(archive, names):
+    """A copy of an archive whose definitions of these symbols give way to another library's (N_WEAK_DEF). libwineserver.a and
+    libntdll_unix.a both define a few variables. Apple's linker keeps the first and sends every use to it; LLD stops instead"""
+    data = bytearray(pathlib.Path(archive).read_bytes())
+    position, changed = 8, set()
+    while position + 60 <= len(data):
+        header = data[position:position + 60]
+        size, start = int(header[48:58]), position + 60
+        name_size = int(header[3:16]) if header[:3] == b"#1/" else 0
+        macho = start + name_size
+        if data[macho:macho + 4] == b"\xcf\xfa\xed\xfe":
+            command, count = macho + 32, struct.unpack_from("<I", data, macho + 16)[0]
+            for _ in range(count):
+                kind, length = struct.unpack_from("<II", data, command)
+                if kind == 2:  # LC_SYMTAB
+                    symbols, total, strings = struct.unpack_from("<III", data, command + 8)
+                    for entry in range(macho + symbols, macho + symbols + total * 16, 16):
+                        text, info, _, description = struct.unpack_from("<IBBH", data, entry)
+                        begin = macho + strings + text
+                        # An external definition in a section
+                        if info & 0x0F == 0x0F and (name := data[begin:data.index(0, begin)].decode()) in names:
+                            struct.pack_into("<H", data, entry + 6, description | 0x80)
+                            changed.add(name)
+                command += length
+        position = start + size + (size & 1)
+    if changed != set(names):
+        print(f"   {pathlib.Path(archive).name} no longer defines {', '.join(sorted(set(names) - changed))}")
+    target = work / pathlib.Path(archive).name
+    target.write_bytes(data)
+    return str(target)
 
 
 def split(sources):
@@ -216,6 +248,8 @@ sources, archives, system = target_parts("Madeira")
 missing = [a for a in archives if not pathlib.Path(a).exists()]
 if missing:
     sys.exit("The kit is missing: " + ", ".join(missing))
+archives = [merge_duplicates(a, {"_supported_machines_count", "_native_machine", "_server_start_time"}) if a.endswith("/libntdll_unix.a") else a
+            for a in archives]
 swift, c = split(sources)
 made = compile_c("Madeira", c, "18.0")
 clang_includes = [word for i in includes for word in ("-Xcc", f"-I{tree / i}")]
