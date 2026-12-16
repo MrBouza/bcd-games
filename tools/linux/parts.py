@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Unpacks the kit and the IPA from a GitHub run: parts.py <kit> <ipa> <folder>. Needs only tar with zstd."""
 import pathlib
+import plistlib
+import re
 import shutil
 import subprocess
 import sys
@@ -28,4 +30,13 @@ take(kit, ".tar.zst", folder / "kit.tar.zst")
 take(ipa, ".ipa", folder / "base.ipa")
 subprocess.run(["tar", "--zstd", "-xf", folder / "kit.tar.zst", "-C", folder / "kit"], check=True)
 (folder / "kit.tar.zst").unlink()
-print("Ready, from commit", (folder / "kit/COMMIT").read_text().strip()[:10])
+# An older IPA in Downloads has the same name: it would give the app another version's Windows files
+commit = (folder / "kit/COMMIT").read_text().strip()
+with zipfile.ZipFile(folder / "base.ipa") as archive:
+    info = plistlib.loads(archive.read(next(n for n in archive.namelist() if re.fullmatch(r"Payload/[^/]+\.app/Info\.plist", n))))
+version, other = info.get("CFBundleShortVersionString"), info.get("MadeiraCommit", "?")
+if other != commit:
+    shutil.rmtree(folder)
+    sys.exit(f"These two files are from different GitHub runs: {ipa.name} is BCD {version} from commit {other[:10]}, the kit is from "
+             f"{commit[:10]}. Download both from the same run. (A second download is often named like \"{ipa.stem} (1){ipa.suffix}\".)")
+print(f"Ready: BCD {version}, commit {commit[:10]}")
