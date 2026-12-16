@@ -3225,6 +3225,24 @@ jobs:
           path: build-out/Madeira-0.1.${{ steps.bn.outputs.n }}-unsigned.ipa
           retention-days: 7
 
+      # MrBouza fork (2026-12-15): what the app links, for building the app itself on Linux (tools/linux-kit.py).
+      - name: Pack the Linux kit (MrBouza fork)
+        if: github.repository == 'MrBouza/bcd-games'
+        continue-on-error: true
+        shell: bash
+        run: |
+          command -v zstd >/dev/null || brew install zstd
+          python3 tools/linux-kit.py build-out/linux-kit "$GITHUB_WORKSPACE/archive.log"
+      - name: Keep the Linux kit (MrBouza fork)
+        if: github.repository == 'MrBouza/bcd-games'
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: bcd-linux-kit
+          path: build-out/linux-kit/bcd-linux-kit.tar.zst
+          compression-level: 0
+          retention-days: 30
+
       - name: Sign for OTA install (private bucket)
         id: ota
         if: github.repository != 'MrBouza/bcd-games'
