@@ -1,8 +1,16 @@
 # Our engine patches (MrBouza fork, not Twenty's)
 
-Applied by `.github/workflows/build-obelisk-core.yml` after Twenty's patches, to Zagrios/FEX `2a17283` (`git -C voile/fex apply`).
+Applied by `.github/workflows/build-obelisk-core.yml` after Twenty's patches: `fex-*.patch` to Zagrios/FEX `2a17283`
+(`git -C voile/fex apply`), then `voile-*.patch` to voile-lkd `6748f96` (`git -C voile apply`: fexdarwin and LKD), each in
+name order.
 They stay in this fork: FEX upstream does not take AI-written code.
 
 | Patch | What |
 |---|---|
 | `fex-game-exe.patch` | The game's program is `OBH_GAME_EXE` (file name, case ignored, `;` between several names) instead of the fixed `RocketLeague.exe`. Unset or empty: `RocketLeague.exe`, so Rocket League behaves as with Twenty's engine. The game process gets what Twenty's engine gives Rocket League: no code cap, multi-block when `OBH_MULTIBLOCK_GAME_ONLY=1`, and no self-modifying-code checks only when `OBH_SMC_GAME_NONE=1`. |
+| `fex-ra-dest-spill.patch` | Register allocator: iOS leaves FEX four dynamic GPRs (x18, x23 and x24 are taken; seven on Linux). When an op's sources held all four and stayed live past it, the spill search for its destination found nothing and the JIT thread died on a null node in `ConstrainedRAPass::AssignReg` (PaladinsEAC.exe, 32-bit, multi-block off, Dec 2026). For a destination it now spills the source used furthest away (stored before the op; the register is read by the op, then holds the result) and logs `[ra] ... spilled a live source` up to 8 times. If nothing at all can be spilled it logs the op and stops with a trap instead of a null access. |
+| `fex-noexec-report.patch` | The decoder calls `obh_noexec_report` (if set) after `NoExec instruction in entry block`, with the address and whether it is inside the guest window. |
+| `voile-noexec-report.patch` | fexdarwin sets `obh_noexec_report` to a report of the guest thread: process, registers, the module and VMA of the block address and of RIP, code around RIP, return addresses on the stack. At most 4 per process; reads only. |
+
+`obelisk/ios/ObeliskHello/App/Engine.cpp` (not a patch, our copy of Twenty's source): `OBH_SLOT_POOL_MB` sizes the guest memory
+pool (64 MiB blocks; 4096 to 49152, a multiple of 64; 32768 when unset, as before).
