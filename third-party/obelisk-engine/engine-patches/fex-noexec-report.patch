@@ -1,0 +1,32 @@
+diff --git a/FEXCore/Source/Interface/Core/Frontend.cpp b/FEXCore/Source/Interface/Core/Frontend.cpp
+index 1e71c9ffa..4c01ad1d2 100644
+--- a/FEXCore/Source/Interface/Core/Frontend.cpp
++++ b/FEXCore/Source/Interface/Core/Frontend.cpp
+@@ -89,6 +89,13 @@ Decoder::Decoder(FEXCore::Core::InternalThreadState* Thread)
+   }
+ }
+ 
++// Darwin port (MrBouza fork, Dec 2026): fexdarwin sets this to a report of the guest thread (process, registers, the
++// module and VMA at an address, return addresses on its stack) for the "NoExec instruction in entry block" error, which
++// otherwise names only the address. Null when nothing set it; called on the JIT thread, never from a signal handler.
++extern "C" {
++void (*obh_noexec_report)(uint64_t Address, int InGuestWindow) = nullptr;
++}
++
+ int32_t Decoder::CheckRangeExecutable(uint64_t Address, uint64_t Size) {
+ #ifdef FEX_GUEST_BASE
+   if (!FEXCore::GuestRangeValid(Address, Size)) return 0;
+@@ -1717,6 +1724,13 @@ void Decoder::DecodeLoop(const uint8_t* _InstStream, uint64_t GuestSizePause) {
+                             BlockIt->BlockStatus == DecodedBlockStatus::UNIMPLEMENTED_INST ? "Unimplemented" :
+                                                                                              "PartialDecode",
+                             OpAddress);
++          if (BlockIt->BlockStatus == DecodedBlockStatus::NOEXEC_INST && obh_noexec_report) {
++#ifdef FEX_GUEST_BASE
++            obh_noexec_report(OpAddress, FEXCore::GuestRangeValid(OpAddress, 1) ? 1 : 0);
++#else
++            obh_noexec_report(OpAddress, 1);
++#endif
++          }
+         }
+         break;
+       }

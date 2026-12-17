@@ -52,7 +52,10 @@ struct ObeliskLinuxGame {
     /// Steam games whose program is not known: 128 MiB of translated code per process; multiblock stays as for Rocket League.
     static let steamDefaults = ["OBH_CONTEXT_CAPS": "128"]
     /// OBH_MULTIBLOCK=0 is BCD's own switch: FEX's multiblock mode off for every process, the game included (OBH_FEX_CONFIG).
-    nonisolated static let names = ["OBH_GAME_EXE", "OBH_CONTEXT_CAPS", "OBH_MULTIBLOCK_GAME_ONLY", "OBH_SMC_GAME_NONE", "OBH_MULTIBLOCK"]
+    /// OBH_SLOT_POOL_MB (MrBouza fork, Dec 2026): the engine's guest memory pool in MiB, 64 MiB blocks; 32768 (512 blocks)
+    /// when unset. Brawlhalla used up the 512 blocks at about 65 s. The engine takes 4096 to 49152, a multiple of 64.
+    nonisolated static let names = ["OBH_GAME_EXE", "OBH_CONTEXT_CAPS", "OBH_MULTIBLOCK_GAME_ONLY", "OBH_SMC_GAME_NONE", "OBH_MULTIBLOCK",
+                                    "OBH_SLOT_POOL_MB"]
 
     static func settings(for entry: LibraryEntry, defaults: [String: String]) -> [String: String] {
         var result = defaults
@@ -67,6 +70,8 @@ struct ObeliskLinuxGame {
                 if let checked = gameNames(value) { result[name] = checked }
             case "OBH_CONTEXT_CAPS":
                 if let mib = Int(value), (1...512).contains(mib) { result[name] = String(mib) }
+            case "OBH_SLOT_POOL_MB":
+                if let mib = Int(value), (4096...49152).contains(mib), mib % 64 == 0 { result[name] = String(mib) }
             default:
                 if value == "0" || value == "1" { result[name] = value }
             }
@@ -86,11 +91,14 @@ struct ObeliskLinuxGame {
     /// The game's program from Steam's launch entry (`bin/Game.exe` gives Game.exe), unless the game's file names one. With a
     /// known game program, the other processes get 32 MiB instead of 128 (the game itself has no cap), and the self-modifying-code
     /// skip stays off (Unity Mono, AIR and other games with their own JIT rewrite code) unless the game's file turns it on.
-    static func withGameProgram(_ engine: [String: String], executable: String?) -> [String: String] {
+    /// `alsoGame` (an anti-cheat launcher's entry: the programs of the game's other entries, SteamDirectStart.gameProgramsBesides)
+    /// get the game role too, so the game the launcher starts is not capped (Paladins: PaladinsEAC.exe;Paladins.exe).
+    static func withGameProgram(_ engine: [String: String], executable: String?, alsoGame: [String] = []) -> [String: String] {
         var result = engine
         if result["OBH_GAME_EXE"] == nil, let executable, let path = SteamDirectStart.relativePath(executable),
            let name = path.split(separator: "/").last.map(String.init),
-           URL(fileURLWithPath: name).pathExtension.lowercased() == "exe", let checked = gameNames(name) {
+           URL(fileURLWithPath: name).pathExtension.lowercased() == "exe",
+           let checked = gameNames(([name] + alsoGame).joined(separator: ";")) ?? gameNames(name) {
             result["OBH_GAME_EXE"] = checked
             if result["OBH_CONTEXT_CAPS"] == steamDefaults["OBH_CONTEXT_CAPS"] { result["OBH_CONTEXT_CAPS"] = "8" }
         }
@@ -794,7 +802,7 @@ final class ObeliskLinuxSession: ObservableObject {
             ("LKD_FS_CACHE", "1"), ("FEXDARWIN_ROOT_RO", "1"),
         ] { setenv(key, value, 1) }
         for key in ["OBH_PROFILE", "LKD_FS_STATS", "FEXDARWIN_GUARD_EXCLUDE", "OBH_UNCAPPED", "OBH_NO_ARENA", "OBH_TRACE_SIGNALS",
-                    "OBH_GAME_EXE"] { unsetenv(key) }
+                    "OBH_GAME_EXE", "OBH_SLOT_POOL_MB"] { unsetenv(key) }
         for (key, value) in engine where ObeliskLinuxEngineTuning.names.contains(key) && key != "OBH_MULTIBLOCK" { setenv(key, value, 1) }
         if engine["OBH_MULTIBLOCK"] == "0" { setenv("OBH_FEX_CONFIG", "MULTIBLOCK=0", 1) }
     }
@@ -904,7 +912,7 @@ final class ObeliskLinuxSession: ObservableObject {
                 loaded.setCodeCacheMax(192 << 20)
                 loaded.setExitCleanup { ObeliskLinuxSession.removeGameArguments() }
                 "launch".withCString { loaded.setStage($0) }
-                LogStore.shared.log("[obelisk-linux] game=\(game.key) arena=\(game.arenaMB)MB swap=\(swap)MiB ram_budget=4500MiB caps=\(game.engine["OBH_CONTEXT_CAPS"] ?? "4")MiB multiblock-game-only=\(game.engine["OBH_MULTIBLOCK_GAME_ONLY"] ?? "1") game-exe=\(game.engine["OBH_GAME_EXE"] ?? "RocketLeague.exe") smc-game-none=\(game.engine["OBH_SMC_GAME_NONE"] ?? "1") multiblock=\(game.engine["OBH_MULTIBLOCK"] ?? "1") runtime=\(ObeliskLinuxRuntimePin.version) starting")
+                LogStore.shared.log("[obelisk-linux] game=\(game.key) arena=\(game.arenaMB)MB swap=\(swap)MiB ram_budget=4500MiB caps=\(game.engine["OBH_CONTEXT_CAPS"] ?? "4")MiB multiblock-game-only=\(game.engine["OBH_MULTIBLOCK_GAME_ONLY"] ?? "1") game-exe=\(game.engine["OBH_GAME_EXE"] ?? "RocketLeague.exe") smc-game-none=\(game.engine["OBH_SMC_GAME_NONE"] ?? "1") multiblock=\(game.engine["OBH_MULTIBLOCK"] ?? "1") slot-pool=\(game.engine["OBH_SLOT_POOL_MB"] ?? "32768")MiB runtime=\(ObeliskLinuxRuntimePin.version) starting")
                 try Self.run(loaded, root: ObeliskLinuxRuntimeFiles.root, log: log,
                              argv: ["/bin/sh", "/home/user/.obelisk-launch", "/opt/game/" + game.program], swapMiB: swap)
             } catch {
@@ -1333,11 +1341,14 @@ struct ObeliskLinuxDesktopView: View {
             // sign-in is Valve's client's (it stays closed until BCD restarts, which Wine Linux needs anyway).
             let options = await SteamOwnedLibrary.shared.launchOptions(appID: appID)
             let installFolder = MadeiraDock.drive.appendingPathComponent(game.library + "/common/" + game.installDir)
-            let dockLaunch = SteamDirectStart.dockLaunch(chosen: entry.steamLaunchOption, options: options, installFolder: installFolder)
+            let dockLaunch = SteamDirectStart.antiCheatLaunch(
+                SteamDirectStart.dockLaunch(chosen: entry.steamLaunchOption, options: options, installFolder: installFolder),
+                chosen: entry.steamLaunchOption, options: options, installFolder: installFolder)
             for line in dockLaunch.lines { LogStore.shared.log(line) }
             var linux = linux
             linux.engine = ObeliskLinuxEngineTuning.withGameProgram(
-                linux.engine, executable: options?.first(where: { $0.index == dockLaunch.index })?.executable)
+                linux.engine, executable: options?.first(where: { $0.index == dockLaunch.index })?.executable,
+                alsoGame: SteamDirectStart.gameProgramsBesides(dockLaunch.index, options: options, installFolder: installFolder))
             await SteamOwnedLibrary.shared.prepareDock()
             do {
                 guard let signIn = SteamSignIn.credentialsForDock() else {

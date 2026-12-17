@@ -1,0 +1,72 @@
+diff --git a/fexdarwin/include/CrashReport.h b/fexdarwin/include/CrashReport.h
+index 55a59fe..dd0f495 100644
+--- a/fexdarwin/include/CrashReport.h
++++ b/fexdarwin/include/CrashReport.h
+@@ -27,6 +27,10 @@ void Host(ucontext_t* Uc, uint64_t FaultAddr, CodeRegionFn Region);
+ // around RIP and the return addresses found on its stack.
+ void Guest(GuestThread* T);
+ 
++// One line "[fexdarwin]   <Label> <V> <module>+<offset> (vma ...)" for guest address V in T's VMA table, without waiting
++// for its lock (MrBouza fork: the NoExec report). Callable outside the signal handler.
++void GuestAddress(GuestThread* T, const char* Label, uint64_t V);
++
+ // Guest tid of a host thread (pthread_threadid_np), to label the threads of HostThreads.
+ struct ThreadLabel {
+   uint64_t HostId;
+diff --git a/fexdarwin/src/CrashReport.cpp b/fexdarwin/src/CrashReport.cpp
+index aa3fca5..e616974 100644
+--- a/fexdarwin/src/CrashReport.cpp
++++ b/fexdarwin/src/CrashReport.cpp
+@@ -342,6 +342,12 @@ void CrashReport::HostThreads(int Fd, const ThreadLabel* Labels, size_t NLabels)
+   OutFd = SavedFd;
+ }
+ 
++void CrashReport::GuestAddress(GuestThread* T, const char* Label, uint64_t V) {
++  Put("[fexdarwin]   %s %#llx", Label, (ull)V);
++  PutGuestWhere(T ? T->Task : nullptr, V);
++  Put("\n");
++}
++
+ void CrashReport::Guest(GuestThread* T) {
+   namespace X = FEXCore::X86State;
+   auto* Frame = T->State->CurrentFrame;
+diff --git a/fexdarwin/src/DarwinSignalDelegator.cpp b/fexdarwin/src/DarwinSignalDelegator.cpp
+index 058e003..37074c6 100644
+--- a/fexdarwin/src/DarwinSignalDelegator.cpp
++++ b/fexdarwin/src/DarwinSignalDelegator.cpp
+@@ -144,8 +144,35 @@ void DarwinSignalDelegator::Install() {
+   }
+ }
+ 
++// MrBouza fork (Dec 2026): FEX's "NoExec instruction in entry block" names only the address a block starts at. Its
++// decoder calls this (obh_noexec_report) on the JIT thread: the guest thread's process, registers, where the address and
++// RIP are in its VMA table, and the return addresses on its stack, so a log says which code jumped there. Reads
++// only (mach_vm_read, VMA try-lock), at most 4 reports a process; the registers are those the dispatcher last stored.
++extern "C" void (*obh_noexec_report)(uint64_t Address, int InGuestWindow);
++static void ReportNoExec(uint64_t Address, int InGuestWindow) {
++  static std::atomic<unsigned> Reports {0};
++  if (Reports.fetch_add(1, std::memory_order_relaxed) >= 4) return;
++  GuestThread* T = CurrentGuestThread;
++  if (!T || !T->State || !T->State->CurrentFrame) {
++    fprintf(stderr, "[fexdarwin] NoExec at %#llx: no guest thread on this host thread\n", (unsigned long long)Address);
++    return;
++  }
++  const auto& St = T->State->CurrentFrame->State;
++  fprintf(stderr, "[fexdarwin] NoExec report: block at %#llx%s\n", (unsigned long long)Address,
++          InGuestWindow ? "" : " (outside the guest window: not a valid guest address)");
++  fprintf(stderr, "[fexdarwin]   guest rip=%#llx rax=%#llx rbx=%#llx rcx=%#llx rdx=%#llx\n", (unsigned long long)St.rip,
++          (unsigned long long)St.gregs[0], (unsigned long long)St.gregs[3], (unsigned long long)St.gregs[1], (unsigned long long)St.gregs[2]);
++  fprintf(stderr, "[fexdarwin]   guest rsi=%#llx rdi=%#llx rbp=%#llx rsp=%#llx r8=%#llx r9=%#llx\n", (unsigned long long)St.gregs[6],
++          (unsigned long long)St.gregs[7], (unsigned long long)St.gregs[5], (unsigned long long)St.gregs[4], (unsigned long long)St.gregs[8],
++          (unsigned long long)St.gregs[9]);
++  fflush(stderr);
++  CrashReport::GuestAddress(T, "block address", Address);
++  CrashReport::Guest(T);
++}
++
+ void DarwinSignalDelegator::RegisterThread(GuestThread* T) {
+   CurrentGuestThread = T;
++  obh_noexec_report = &ReportNoExec;
+   T->HostAltStackSize = HostAltStackSize;
+   T->HostAltStack = ::mmap(nullptr, HostAltStackSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+   if (T->HostAltStack == MAP_FAILED) {

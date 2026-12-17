@@ -386,6 +386,50 @@ enum SteamDirectStart {
             standard])
     }
 
+    /// MrBouza fork (Dec 2026): a Wine Linux start exists for games with Easy Anti-Cheat, and Steam's default can be an entry that
+    /// turns it off (Paladins: `Paladins.exe -NoEAC`, the 64-bit "default"). Without a choice on the game's page, an entry whose
+    /// arguments say -NoEAC (or -noanticheat) gives way to a listed one that does not: first one whose program or arguments
+    /// name EAC or an anti-cheat launcher, else the first one left. A choice on the game's page is kept as it is.
+    static func antiCheatLaunch(_ launch: DockLaunch, chosen: Int?, options: [SteamLaunchOption]?, installFolder root: URL) -> DockLaunch {
+        guard chosen == nil, let options else { return launch }
+        func turnsOff(_ text: String) -> Bool {
+            let words = text.lowercased().split(whereSeparator: { $0 == " " || $0 == "\t" })
+            return words.contains("-noeac") || words.contains("-noanticheat") || words.contains("--noeac")
+        }
+        guard let current = options.first(where: { $0.index == launch.index }), turnsOff(current.arguments) else { return launch }
+        let listed = dockOptions(options, installFolder: root).filter { !turnsOff($0.arguments) }
+        func namesAntiCheat(_ option: DockOption) -> Bool {
+            let program = URL(fileURLWithPath: option.program).lastPathComponent.lowercased()
+            let arguments = option.arguments.lowercased()
+            return program.contains("eac") || program.contains("anticheat") || arguments.contains("eac_") || arguments.contains("anticheat")
+        }
+        guard let pick = listed.first(where: namesAntiCheat) ?? listed.first else { return launch }
+        return DockLaunch(index: pick.index, lines: launch.lines + [
+            "[madeira-dock] Wine Linux: launch option \(launch.index) turns Easy Anti-Cheat off (-NoEAC); launch option \(pick.index) "
+            + "(\(pick.program)) is used instead (choose one on the game's page to override)"])
+    }
+
+    /// The programs of the other entries a Dock start can run, as file names (`Binaries/Win64/Paladins.exe` gives Paladins.exe),
+    /// for an anti-cheat launcher whose game is a second program: both get the engine's game role. Empty unless the chosen
+    /// entry's program or arguments name EAC or an anti-cheat launcher.
+    static func gameProgramsBesides(_ key: UInt32, options: [SteamLaunchOption]?, installFolder root: URL) -> [String] {
+        guard let options else { return [] }
+        let listed = dockOptions(options, installFolder: root)
+        guard let chosen = listed.first(where: { $0.index == key }) else { return [] }
+        let name = URL(fileURLWithPath: chosen.program).lastPathComponent
+        let arguments = chosen.arguments.lowercased()
+        guard name.lowercased().contains("eac") || name.lowercased().contains("anticheat") || arguments.contains("eac_")
+                || arguments.contains("anticheat") else { return [] }
+        var names: [String] = []
+        for option in listed {
+            let other = URL(fileURLWithPath: option.program).lastPathComponent
+            guard other.lowercased().hasSuffix(".exe"), other.caseInsensitiveCompare(name) != .orderedSame,
+                  !names.contains(where: { $0.caseInsensitiveCompare(other) == .orderedSame }) else { continue }
+            names.append(other)
+        }
+        return Array(names.prefix(7))
+    }
+
     /// Night round 2026-11-11 (G5 S5; GeoGuessr PX27QG, Hollow Knight 2KHWEG and 5RHVB9: Valve's launch error 45 before any process): the launch entry the
     /// start asks for, field by field, so a log with a refusal names what the client may have disliked. The program's path inside the install folder (never
     /// a path outside it), the arguments cut at 80 characters, the platform fields, and whether a required DLC, a beta key or a working directory is set.

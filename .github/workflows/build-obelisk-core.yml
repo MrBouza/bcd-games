@@ -73,6 +73,10 @@ jobs:
             for p in "$GITHUB_WORKSPACE"/third-party/obelisk-engine/engine-patches/fex-*.patch; do
               [ -f "$p" ] || continue; echo "applying $p"; git -C voile/fex apply "$p"
             done
+            # voile-*.patch: fexdarwin and LKD (paths from the voile-lkd root), after Twenty's.
+            for p in "$GITHUB_WORKSPACE"/third-party/obelisk-engine/engine-patches/voile-*.patch; do
+              [ -f "$p" ] || continue; echo "applying $p"; git -C voile apply "$p"
+            done
           fi
           grep -c RocketLeague voile/fex/FEXCore/Source/Interface/Core/Core.cpp
           git clone -q https://github.com/Zagrios/neptune.git neptune
@@ -188,11 +192,19 @@ jobs:
           otool -L "$ours"
           strings -n 8 "$pre" | grep -E '^(OBH|LKD)_[A-Z0-9_]+$' | sort -u > env-pre.txt
           strings -n 8 "$ours" | grep -E '^(OBH|LKD)_[A-Z0-9_]+$' | sort -u > env-ours.txt
-          # OBH_GAME_EXE is ours (engine-patches/fex-game-exe.patch); every other setting must match the prebuilt.
-          grep -vx OBH_GAME_EXE env-ours.txt | diff env-pre.txt -
+          # OBH_GAME_EXE (engine-patches/fex-game-exe.patch) and OBH_SLOT_POOL_MB (obelisk/ios/ObeliskHello/App/Engine.cpp) are
+          # ours; every other setting must match the prebuilt.
+          grep -vxE 'OBH_GAME_EXE|OBH_SLOT_POOL_MB' env-ours.txt | diff env-pre.txt -
           echo "engine settings: same set as the prebuilt"
           grep -qx OBH_GAME_EXE env-ours.txt || echo "OBH_GAME_EXE not in this build (no engine patches applied)"
           strings -n 8 "$ours" | grep -c "RocketLeague" || true
+          # Our engine changes are in: the register allocator fallback, the NoExec report and the pool setting. Through a
+          # file: grep -q on a pipe breaks it under pipefail.
+          strings -n 8 "$ours" > strings-ours.txt
+          for want in "spilled a live source" "NoExec report: block at" "OBH_SLOT_POOL_MB"; do
+            grep -qF "$want" strings-ours.txt || { echo "missing from the engine: $want"; exit 1; }
+            echo "in the engine: $want"
+          done
 
       - name: Package
         if: always()

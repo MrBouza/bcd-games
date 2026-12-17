@@ -1,0 +1,94 @@
+diff --git a/FEXCore/Source/Interface/IR/Passes/RegisterAllocationPass.cpp b/FEXCore/Source/Interface/IR/Passes/RegisterAllocationPass.cpp
+index 0f0a9c8ed..24746eab3 100644
+--- a/FEXCore/Source/Interface/IR/Passes/RegisterAllocationPass.cpp
++++ b/FEXCore/Source/Interface/IR/Passes/RegisterAllocationPass.cpp
+@@ -16,6 +16,7 @@ $end_info$
+ #include <FEXCore/Utils/LogManager.h>
+ #include <FEXCore/Utils/Profiler.h>
+ #include <FEXCore/fextl/vector.h>
++#include <atomic>
+ #include <bit>
+ #include <cstdint>
+ 
+@@ -277,7 +278,14 @@ private:
+     SourceIndex = SourcesNextUses.size();
+   }
+ 
+-  void SpillReg(RegisterClassData* Class, IROp_CodeBlock* Block, IROp_Header* Exclude) {
++  // Darwin port: the iOS pool has four dynamic GPRs (x18, x23 and x24 are taken), against seven on Linux. An op whose GPR
++  // sources all stay live past it can then hold every allocatable register when its destination needs one, and the
++  // "furthest-first" search below, which never spills a source of the current op, found no candidate: it went on with a
++  // null node and the JIT thread died in AssignReg (fault address 0; PaladinsEAC.exe, 32-bit, multi-block off, Dec 2026).
++  // ForDest says the call assigns Exclude's own destination. Its sources are already read into registers, so one of
++  // them may be spilled (stored before the op, the register unchanged) and its register given to the destination, as
++  // the allocator already does for a source the op kills. A later use fills it back from the slot.
++  void SpillReg(RegisterClassData* Class, IROp_CodeBlock* Block, IROp_Header* Exclude, bool ForDest = false) {
+     // We're about to use next-use information, so calculate it.
+     if (!AnySpilled) {
+       CalculateNextUses(Block, Exclude);
+@@ -316,6 +324,38 @@ private:
+       }
+     }
+ 
++    if (Candidate == nullptr && ForDest) {
++      // Only sources of Exclude are allocated: take the one used furthest away.
++      foreach_bit(i, Allocated) {
++        Ref Node = Class->RegToSSA[i];
++        if (Node == nullptr) {
++          continue;
++        }
++        uint32_t NextUse = NextUses[IR->GetID(Node).Value];
++        if (!Rematerializable(IR->GetOp<IROp_Header>(Node))) {
++          NextUse += 100000;
++        }
++        if (NextUse < BestDistance) {
++          BestDistance = NextUse;
++          BestReg = i;
++          Candidate = Node;
++        }
++      }
++      static std::atomic<uint32_t> Reported {0};
++      if (Candidate != nullptr && Reported.fetch_add(1, std::memory_order_relaxed) < 8) {
++        LogMan::Msg::EFmt("[ra] no free register for the destination of IR op {}: spilled a live source (x{}) instead", IR::GetName(Exclude->Op),
++                          BestReg);
++      }
++    }
++
++    if (Candidate == nullptr) [[unlikely]] {
++      // Nothing can be spilled: the op's sources alone need more registers than the pool has. Say so before stopping
++      // rather than faulting on a null node.
++      LogMan::Msg::EFmt("[ra] no spill candidate for IR op {} ({} sources, pool of {}, available {:#x}): stopping", IR::GetName(Exclude->Op),
++                        IR::GetRAArgs(Exclude->Op), Class->Count, Class->Available);
++      __builtin_trap();
++    }
++
+     LOGMAN_THROW_A_FMT(Candidate != nullptr, "must've found something..");
+ 
+     PhysicalRegister Reg = SSAToReg[IR->GetID(Candidate).Value];
+@@ -374,7 +414,7 @@ private:
+   }
+ 
+   // Assign a register for a given Node, spilling if necessary.
+-  void AssignReg(IROp_Header* IROp, IROp_CodeBlock* Block, Ref CodeNode, IROp_Header* Pivot) {
++  void AssignReg(IROp_Header* IROp, IROp_CodeBlock* Block, Ref CodeNode, IROp_Header* Pivot, bool ForDest = false) {
+     const uint32_t Node = IR->GetID(CodeNode).Value;
+ 
+     // Prioritize preferred registers.
+@@ -433,7 +473,7 @@ private:
+     // Spill to make room in the register file.
+     if (!Class->Available) {
+       IREmit->SetWriteCursorBefore(CodeNode);
+-      SpillReg(Class, Block, Pivot);
++      SpillReg(Class, Block, Pivot, ForDest);
+     }
+ 
+     // Assign a free register in the appropriate class.
+@@ -739,7 +779,7 @@ void ConstrainedRAPass::Run(IREmitter* IREmit_) {
+ 
+       // Assign destinations.
+       if (GetHasDest(IROp->Op) && PhysicalRegister(CodeNode).IsInvalid()) {
+-        AssignReg(IROp, BlockIROp, CodeNode, IROp);
++        AssignReg(IROp, BlockIROp, CodeNode, IROp, true);
+       }
+ 
+       if (IsTrivial(CodeNode, IROp)) {
