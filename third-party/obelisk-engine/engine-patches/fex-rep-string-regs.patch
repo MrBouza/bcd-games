@@ -1,0 +1,79 @@
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
+@@ -3369,7 +3369,17 @@
+ 
+     Ref Counter = LoadGPRRegister(X86State::REG_RCX, AddrSize);
+ 
+-    auto Result = _MemSet(CTX->IsAtomicTSOEnabled(), Size, Segment ?: InvalidNode, Dest, Src, Counter, LoadDir(1));
++    // Darwin port: a segment prefix made this six GPRs (five sources and the result) for a pool of four. The segment
++    // is added here instead, as REP MOVS does, and taken off the result (the JIT's own Prefix + Addr is the same add).
++    if (Segment) {
++      Dest = Add(OpSize::i64Bit, Dest, Segment);
++    }
++
++    auto Result = _MemSet(CTX->IsAtomicTSOEnabled(), Size, InvalidNode, Dest, Src, Counter, LoadDir(1));
++
++    if (Segment) {
++      Result = Sub(OpSize::i64Bit, Result, Segment);
++    }
+     StoreGPRRegister(X86State::REG_RCX, Constant(0));
+     StoreGPRResultWithZExtSemantics(X86State::REG_RDI, Result, AddrSize);
+   }
+@@ -3404,6 +3414,32 @@
+       SrcAddr = Add(OpSize::i64Bit, SrcAddr, SrcSegment);
+     }
+ 
++    // Darwin port: the iOS pool has four dynamic GPRs. With a segment (32-bit code), the two addresses become dynamic,
++    // and with the two result registers the op held six GPRs at once: the allocator had nothing it could spill
++    // (PaladinsEAC.exe, Dec 2026). Here MemCpy gets no result registers and the final addresses are worked out after
++    // it, as the JIT does: address + count * DF * size.
++    if (DstSegment || SrcSegment) {
++      _MemCpy(CTX->IsAtomicTSOEnabled(), Size, DstAddr, SrcAddr, Counter, LoadDir(1), InvalidNode, InvalidNode);
++
++      const auto Shift = FEXCore::ilog2(IR::OpSizeToSize(Size));
++      Ref Step = _Mul(OpSize::i64Bit, Counter, LoadDF());
++      Ref Result_Dst = _AddShift(OpSize::i64Bit, DstAddr, Step, ShiftType::LSL, Shift);
++      Ref Result_Src = _AddShift(OpSize::i64Bit, SrcAddr, Step, ShiftType::LSL, Shift);
++
++      if (DstSegment) {
++        Result_Dst = Sub(OpSize::i64Bit, Result_Dst, DstSegment);
++      }
++
++      if (SrcSegment) {
++        Result_Src = Sub(OpSize::i64Bit, Result_Src, SrcSegment);
++      }
++
++      StoreGPRRegister(X86State::REG_RCX, Constant(0));
++      StoreGPRRegister(X86State::REG_RDI, Result_Dst);
++      StoreGPRRegister(X86State::REG_RSI, Result_Src);
++      return;
++    }
++
+     Ref Result_Src = _AllocateGPR(false);
+     Ref Result_Dst = _AllocateGPR(false);
+     _MemCpy(CTX->IsAtomicTSOEnabled(), Size, DstAddr, SrcAddr, Counter, LoadDir(1), Result_Dst, Result_Src);
+--- a/FEXCore/Source/Interface/Core/JIT/MemoryOps.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/MemoryOps.cpp
+@@ -2299,8 +2299,10 @@
+     DirectionReg = GetReg(Op->Direction);
+   }
+ 
+-  auto Dst0 = GetReg(Op->OutDstAddress);
+-  auto Dst1 = GetReg(Op->OutSrcAddress);
++  // Darwin port: without result registers (REP MOVS with a segment, see MOVSOp) the final addresses are not written.
++  const bool HasResults = !Op->OutDstAddress.IsInvalid();
++  auto Dst0 = HasResults ? GetReg(Op->OutDstAddress) : ARMEmitter::Reg::r0;
++  auto Dst1 = HasResults ? GetReg(Op->OutSrcAddress) : ARMEmitter::Reg::r0;
+   // If Direction > 0 then:
+   //   MemRegDest is incremented (by size)
+   //   MemRegSrc is incremented (by size)
+@@ -2431,6 +2433,9 @@
+     const bool IsBackwards = Direction == -1;
+ 
+     const auto FinalizeAddresses = [&] {
++      if (!HasResults) {
++        return;
++      }
+       if (IsBackwards) {
+         switch (Size) {
+         case 1:
