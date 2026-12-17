@@ -1,17 +1,21 @@
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-@@ -49,7 +49,7 @@
+@@ -47,9 +47,8 @@
+   // Calculate flags early.
+   CalculateDeferredFlags();
  
-   const auto GPRSize = GetGPROpSize();
+-  const auto GPRSize = GetGPROpSize();
    auto NewRIP = GetRelocatedPC(Op, -Op->InstSize);
 -  _StoreContextGPR(GPRSize, NewRIP, offsetof(FEXCore::Core::CPUState, rip));
 +  _StoreContextGPR(OpSize::i64Bit, NewRIP, offsetof(FEXCore::Core::CPUState, rip));
  
    if (IsSyscallInst) {
      // If this is the `Syscall` instruction rather than `int 0x80` then we need to do some additional work.
-@@ -1404,11 +1404,15 @@
+@@ -1402,13 +1401,16 @@
+ 
+   // Similar to Syscall. Store the RIP to the start of the instruction.
    // CPUID operation will modify the RIP itself.
-   const auto GPRSize = GetGPROpSize();
+-  const auto GPRSize = GetGPROpSize();
    auto NewRIP = GetRelocatedPC(Op, -Op->InstSize);
 -  _StoreContextGPR(GPRSize, NewRIP, offsetof(FEXCore::Core::CPUState, rip));
 +  _StoreContextGPR(OpSize::i64Bit, NewRIP, offsetof(FEXCore::Core::CPUState, rip));
@@ -27,7 +31,14 @@
    // so a CPUID that ends at 4 GiB continues at 0, as the decoder's blocks do (NCGuard runs one at 0xFFFFFFFE and expects
    // the fault at 0). Op->PC is the guest address, so the wrap is known when the block is translated.
    const uint64_t RIPDelta = Is64BitMode ? Op->InstSize : static_cast<uint32_t>(Op->PC + Op->InstSize) - Op->PC;
-@@ -5187,10 +5191,10 @@
+@@ -5180,17 +5182,16 @@
+   // Calculate flags early.
+   FlushRegisterCache();
+ 
+-  const auto GPRSize = GetGPROpSize();
+ 
+   if (SetRIPToNext) {
+     BlockSetRIP = SetRIPToNext;
  
      // We want to set RIP to the next instruction after INT3/INT1
      auto NewRIP = GetRelocatedPC(Op);
@@ -40,7 +51,7 @@
    }
  
    if (Op->OP == 0xCE) { // Conditional to only break if Overflow == 1
-@@ -5205,7 +5209,7 @@
+@@ -5205,7 +5206,7 @@
      StartNewBlock();
  
      auto NewRIP = GetRelocatedPC(Op);
@@ -49,7 +60,7 @@
      Break(Reason);
  
      // Make sure to start a new block after ending this one
-@@ -5453,7 +5457,7 @@
+@@ -5453,7 +5454,7 @@
    SetFalseJumpTarget(CondJump_, FaultBlock);
    SetCurrentCodeBlock(FaultBlock);
    StartNewBlock();
@@ -58,7 +69,11 @@
  #ifdef FEX_GUEST_BASE
    // #GP(selector) for a segment register load: the error code is the selector, not 0. No value lives across blocks,
    // so read the source operand again here. RaiseGPSelector does not return; Break below only ends the block.
-@@ -5478,7 +5482,7 @@
+@@ -5474,11 +5475,10 @@
+ }
+ 
+ void OpDispatchBuilder::BreakOp(OpcodeArgs, FEXCore::IR::BreakDefinition BreakDefinition, Ref RelocatedPC) {
+-  const auto GPRSize = GetGPROpSize();
  
    // We don't actually support this instruction
    // Multiblock may hit it though
@@ -67,7 +82,7 @@
    Break(BreakDefinition, RelocatedPC);
  
    if (Multiblock) {
-@@ -5493,7 +5497,7 @@
+@@ -5493,7 +5493,7 @@
  void OpDispatchBuilder::BreakpointOp(OpcodeArgs, uint32_t BP) {
    const auto GPRSize = GetGPROpSize();
    auto NewRIP = GetRelocatedPC(Op, -Op->InstSize);

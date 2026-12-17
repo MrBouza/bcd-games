@@ -11,7 +11,7 @@
 +      Dest = Add(OpSize::i64Bit, Dest, Segment);
 +    }
 +
-+    auto Result = _MemSet(CTX->IsAtomicTSOEnabled(), Size, InvalidNode, Dest, Src, Counter, LoadDir(1));
++    Ref Result = _MemSet(CTX->IsAtomicTSOEnabled(), Size, InvalidNode, Dest, Src, Counter, LoadDir(1));
 +
 +    if (Segment) {
 +      Result = Sub(OpSize::i64Bit, Result, Segment);
