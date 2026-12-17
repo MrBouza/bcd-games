@@ -832,8 +832,8 @@ extern "C" int obh_run(const char *rootfs, const char *log_path, const char *con
     fprintf(stderr, "[obelisk-hello] LKD_FAMSVC_DIR=%s (%zu octets)\n", dir.c_str(), dir.size());
   }
   setenv("FEXDARWIN_ROOT", rootfs, 1);
-  // MrBouza fork (Dec 2026): OBH_SLOT_POOL_MB sizes the guest memory pool (64 MiB blocks) for one game; 32768 (512 blocks)
-  // otherwise, as before. Brawlhalla ran out of the 512 blocks at about 65 s. Up to 49152: the pool must be one free run
+  // MrBouza fork (Dec 2026): OBH_SLOT_POOL_MB sizes the guest memory pool for one game; 32768 MiB
+  // otherwise, as before. Up to 49152: the pool must be one free run
   // of host addresses (64 GiB measured with increased-memory-limit), and a pool LKD cannot reserve stops the start.
   unsigned long slotPoolMiB = 32768;
   if (const char *v = getenv("OBH_SLOT_POOL_MB")) {
@@ -843,7 +843,9 @@ extern "C" int obh_run(const char *rootfs, const char *log_path, const char *con
     else fprintf(stderr, "[obelisk-hello] OBH_SLOT_POOL_MB=%s ignored (4096 to 49152, a multiple of 64)\n", v);
   }
   setenv("LKD_SLOT_POOL_MB", std::to_string(slotPoolMiB).c_str(), 1);
-  setenv("LKD_SLOT_SHIFT", "26", 1);
+  // 32 MiB blocks (Twenty's engine: 64). LKD keeps a free block beside every separate piece of guest memory, so Brawlhalla
+  // filled the pool with 286 of 512 blocks in use; 48 GiB instead left FEX no address space for its threads' caches.
+  setenv("LKD_SLOT_SHIFT", "25", 1);
   if (swap_mb > 0) setenv("LKD_SWAP_MB", std::to_string(swap_mb).c_str(), 1);
   else unsetenv("LKD_SWAP_MB");
 

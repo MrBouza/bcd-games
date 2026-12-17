@@ -14,6 +14,9 @@ They stay in this fork: FEX upstream does not take AI-written code.
 | `fex-noexec-report.patch` | The decoder calls `obh_noexec_report` (if set) after `NoExec instruction in entry block`, with the address and whether it is inside the guest window. |
 | `voile-noexec-report.patch` | fexdarwin sets `obh_noexec_report` to a report of the guest thread: process, registers, the module and VMA of the block address and of RIP, code around RIP, return addresses on the stack. At most 4 per process; reads only. |
 | `neptune-fence-trace.patch` | Diagnostic. Every present on the Linux engine waited the full 1 s for its frame-done fence (`fence of present N not signaled after 1 s`, Brawlhalla at 1 fps, Dec 2026), so the render server logs `fence-trace` lines along that fence's path: the vtest out-fence and where its fd came from, the event ARM, the fence submit (paired or parked), an event token that resolves to no handle, the retire after N ms, and vtest's retire. The first 24 of each, then every 600th. Changes no behaviour. |
+| `neptune-video-device-fence.patch` | The render server drops `D3D11_CREATE_DEVICE_VIDEO_SUPPORT` when it creates the device. DXMT refuses `CreateFence` on such a device and the guest never hears of it, so every present waited 1 s for a fence that did not exist (Brawlhalla, 1 fps, Dec 2026). |
 
 `obelisk/ios/ObeliskHello/App/Engine.cpp` (not a patch, our copy of Twenty's source): `OBH_SLOT_POOL_MB` sizes the guest memory
-pool (64 MiB blocks; 4096 to 49152, a multiple of 64; 32768 when unset, as before).
+pool in MiB (4096 to 49152, a multiple of 64; 32768 when unset, as before).
+Its blocks are 32 MiB (`LKD_SLOT_SHIFT=25`; Twenty's engine: 64 MiB), which halves what the free block LKD keeps beside each
+separate piece of guest memory costs.

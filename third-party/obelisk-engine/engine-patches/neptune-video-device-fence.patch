@@ -1,0 +1,23 @@
+diff --git a/virglrenderer/src/neptune/npt_overrides_toplevel.c b/virglrenderer/src/neptune/npt_overrides_toplevel.c
+index ff51c87..15ad4d4 100644
+--- a/virglrenderer/src/neptune/npt_overrides_toplevel.c
++++ b/virglrenderer/src/neptune/npt_overrides_toplevel.c
+@@ -96,13 +96,17 @@ npt_override_D3D11CreateDevice(UNUSED struct npt_dispatch_context *dctx,
+       return args->ret;
+    }
+ 
++   /* BCD: DXMT refuses CreateFence on a device made with D3D11_CREATE_DEVICE_VIDEO_SUPPORT (0x800), a
++    * workaround for Unity's video player, and reads the flag for nothing else.  The guest creates its
++    * present fence without waiting for the answer, so every present then waited 1 s for a fence that did
++    * not exist (Brawlhalla, 1 fps). */
+    args->ret = lib->pfn_D3D11CreateDevice(
+       args->pAdapter,
+       args->DriverType,
+       /* Software (HMODULE): a host-side module handle would be
+        * meaningless to the guest. */
+       0,
+-      args->Flags,
++      args->Flags & ~0x800u,
+       args->pFeatureLevels,
+       args->FeatureLevels,
+       args->SDKVersion,
