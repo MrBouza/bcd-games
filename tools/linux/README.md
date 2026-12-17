@@ -14,7 +14,17 @@ cd tools/linux
 ./bcd-linux build                                                                               # artifacts/BCD-...-linux.ipa
 ```
 
+To try an engine from `build-obelisk-core.yml` (the `engine-core` branch) without a new IPA run, download that run's
+`ObeliskCore-<commit>` artifact and, after `parts`:
+
+```sh
+./bcd-linux engine ~/Downloads/ObeliskCore-<commit>.zip   # checks its SHA-256 against the run's
+./bcd-linux build                                         # the IPA now carries that engine
+```
+
+`parts` forgets it: run `engine` again after new parts.
+
 Take new parts from GitHub when something outside `app/` changes: `wine`, `FEX`, `dxmt`, `build/`, the Wine DLLs, the
-Linux engine in `third-party/obelisk-engine`, or resources such as the app icon.
+Linux engine in `third-party/obelisk-engine` (unless `engine` covers it), or resources such as the app icon.
 
 `macho_sign.py` is from NXNative for Windows (MIT, its licence is in the file).

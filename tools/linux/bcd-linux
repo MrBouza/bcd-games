@@ -17,6 +17,8 @@ Usage: $(basename "$0") <command>
   sdk <Xcode_*.xip>       take the iOS SDK out of an Xcode download (same)
   parts <kit> <ipa>       the heavy parts GitHub built: the files bcd-linux-kit and bcd-fork-obelisk-unsigned-ipa
                           from one run (as downloaded, .zip is fine)
+  engine <ObeliskCore-*>  put an engine from a build-obelisk-core.yml run (its ObeliskCore-<commit> download) into the
+                          next builds instead of the parts' own; again after each parts
   build                   build the IPA into $repo/artifacts
   shell                   a shell in the container
   clean                   forget compiled files (the parts stay)
@@ -45,6 +47,10 @@ case "${1:-}" in
     parts)
         [[ -f "${2:-}" && -f "${3:-}" ]] || { echo "Give both files: the kit, then the IPA" >&2; exit 1; }
         python3 "$here/parts.py" "$2" "$3" "$cache/parts"
+        ;;
+    engine)
+        [[ -f "${2:-}" ]] || { echo "Give the ObeliskCore-<commit> download of a build-obelisk-core.yml run" >&2; exit 1; }
+        python3 "$here/engine.py" "$2" "$cache/parts"
         ;;
     build)
         [[ -f "$cache/parts/base.ipa" ]] || { echo "Run ./bcd-linux parts <kit> <ipa> first" >&2; exit 1; }

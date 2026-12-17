@@ -298,6 +298,16 @@ for program, name in inside.items():
     target.chmod(0o755)
 (stage / info_name).write_bytes(plistlib.dumps(info, fmt=plistlib.FMT_BINARY))
 
+# The Wine Linux engine from a build-obelisk-core.yml run (./bcd-linux engine), in place of the parts' own
+engine_dir = cache / "parts/engine/ObeliskCore.framework"
+engine_note = ""
+if engine_dir.is_dir():
+    shutil.copytree(engine_dir, stage / root / "Frameworks/ObeliskCore.framework")
+    (stage / root / "Frameworks/ObeliskCore.framework/ObeliskCore").chmod(0o755)
+    engine_note = f", engine {(cache / 'parts/engine/SHA256').read_text().strip()[:12]}"
+    info["MadeiraEngine"] = (cache / "parts/engine/SHA256").read_text().strip()
+    (stage / info_name).write_bytes(plistlib.dumps(info, fmt=plistlib.FMT_BINARY))
+
 # Lists that change in the repository without compiling
 for source, name in ((repo / "recommended/recommendations.json", "recommendations.json"), (repo / "app/Madeira/BCDThemes.json", "BCDThemes.json")):
     if f"{root}/{name}" in names:
@@ -306,8 +316,11 @@ artifacts = repo / "artifacts"
 artifacts.mkdir(exist_ok=True)
 ipa = artifacts / f"BCD-{version}-{commit[:9]}-linux.ipa"
 shutil.copyfile(base, ipa)
+if engine_note:
+    # The parts' engine goes first, so none of its files outlive the new one
+    subprocess.run(["zip", "-q", "-d", str(ipa), f"{root}/Frameworks/ObeliskCore.framework/*"], stdout=subprocess.DEVNULL, check=True)
 subprocess.run(["zip", "-q", "-r", str(ipa), "Payload"], cwd=stage, check=True)
 # The bundles' seals no longer match; the sideloader makes new ones
 subprocess.run(["zip", "-q", "-d", str(ipa), f"{root}/_CodeSignature/*", *(f"{n.rsplit('/', 1)[0]}/_CodeSignature/*" for p, n in inside.items() if p != "Madeira")],
                stdout=subprocess.DEVNULL, check=False)
-print(f"IPA: artifacts/{ipa.name} ({ipa.stat().st_size >> 20} MB), BCD {version}, commit {commit[:9]}")
+print(f"IPA: artifacts/{ipa.name} ({ipa.stat().st_size >> 20} MB), BCD {version}, commit {commit[:9]}{engine_note}")
