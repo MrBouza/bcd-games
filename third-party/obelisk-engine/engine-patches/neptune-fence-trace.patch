@@ -1,0 +1,81 @@
+diff --git a/virglrenderer/src/neptune/npt_context.c b/virglrenderer/src/neptune/npt_context.c
+index 818049d..2810531 100644
+--- a/virglrenderer/src/neptune/npt_context.c
++++ b/virglrenderer/src/neptune/npt_context.c
+@@ -1057,6 +1057,8 @@ npt_context_submit_fence(struct npt_context *ctx,
+    struct npt_event_paired paired;
+    int sync_fd = npt_event_pop_arm_or_park_fence(ctx, ring_idx, fence_id,
+                                                  &paired);
++   { static unsigned tr_n; if (++tr_n <= 24 || tr_n % 600 == 0) npt_log("fence-trace #%u: submit_fence ring=%u id=%#" PRIx64 " -> %s (fd %d)", tr_n, ring_idx, fence_id,
++                 sync_fd == NPT_EVENT_FENCE_PARKED ? "parked" : sync_fd >= 0 ? "paired" : "error", sync_fd); }
+    if (sync_fd == NPT_EVENT_FENCE_PARKED)
+       return true;
+    if (sync_fd < 0) {
+diff --git a/virglrenderer/src/neptune/npt_event.c b/virglrenderer/src/neptune/npt_event.c
+index 98adef3..a510e36 100644
+--- a/virglrenderer/src/neptune/npt_event.c
++++ b/virglrenderer/src/neptune/npt_event.c
+@@ -413,6 +413,8 @@ npt_event_arm(struct npt_context *ctx, uint64_t token, uint32_t ring_idx,
+     * a pop would. */
+    struct npt_event_pending_fence *parked =
+       event_take_parked_locked(ctx, ring_idx);
++   { static unsigned tr_n; if (++tr_n <= 24 || tr_n % 600 == 0) npt_log("fence-trace #%u: arm token=%#" PRIx64 " ring=%u auto=%d wait_fd=%d parked=%d", tr_n, token, ring_idx,
++                 (int)auto_release, dup_fd, parked != NULL); }
+    if (parked) {
+       /* AUTO_RELEASE: transfer the arm reference to the sync-queue entry
+        * instead of unreffing, so the signal handle the D3D library stored
+@@ -711,6 +713,8 @@ npt_event_replace_by_token(struct npt_dispatch_context *dispatch,
+    mtx_lock(&ctx->event_mutex);
+    struct npt_event_proxy *pr = lookup_locked(ctx, token);
+    void *ret = pr ? event_fd_signal_handle(&pr->proxy) : NULL;
++   if (!ret) { static unsigned tr_n; if (++tr_n <= 24 || tr_n % 600 == 0) npt_log("fence-trace #%u: event token %#" PRIx64 " has %s: the D3D call gets a NULL event", tr_n, token,
++                         pr ? "no signal handle" : "no proxy"); }
+    if (pr) {
+       if (event_cmd_pins.count < NPT_EVENT_MAX_PINS_PER_CMD) {
+          pr->refcount++;
+diff --git a/virglrenderer/src/neptune/npt_queue.c b/virglrenderer/src/neptune/npt_queue.c
+index a6ea135..f48c47f 100644
+--- a/virglrenderer/src/neptune/npt_queue.c
++++ b/virglrenderer/src/neptune/npt_queue.c
+@@ -103,6 +103,8 @@ npt_queue_free_sync(struct npt_queue_sync *sync)
+ static inline void
+ npt_queue_sync_retire(struct npt_queue *queue, struct npt_queue_sync *sync)
+ {
++   { static unsigned tr_n; if (++tr_n <= 24 || tr_n % 600 == 0) npt_log("fence-trace #%u: retire ring=%u id=%#" PRIx64 " after %.2f ms", tr_n, sync->ring_idx, sync->fence_id,
++                 (double)(npt_profile_now_ns() + (uint64_t)NPT_QUEUE_DEVICE_LOST_SEC * 1000000000ull - sync->deadline_ns) / 1e6); }
+    queue->context->retire_fence(queue->context->ctx_id,
+                                  sync->ring_idx, sync->fence_id);
+    /* AUTO_RELEASE arm: the proxy reference was transferred to this
+diff --git a/virglrenderer/vtest/vtest_renderer.c b/virglrenderer/vtest/vtest_renderer.c
+index 35a0861..71fd67a 100644
+--- a/virglrenderer/vtest/vtest_renderer.c
++++ b/virglrenderer/vtest/vtest_renderer.c
+@@ -1990,6 +1990,7 @@ static void vtest_signal_timeline(struct vtest_timeline *timeline,
+                                   bool exact)
+ {
+    struct vtest_timeline_submit *submit, *tmp;
++   { static unsigned tr_n; if (++tr_n <= 24 || tr_n % 600 == 0) fprintf(stderr, "neptune: fence-trace #%u: vtest retire submit=%p exact=%d\n", tr_n, (void *)to_submit, (int)exact); }
+ 
+    LIST_FOR_EACH_ENTRY_SAFE(submit, tmp, &timeline->submits, head) {
+       uint32_t i;
+@@ -2410,8 +2411,10 @@ static int vtest_submit_cmd2_batch(struct vtest_context *ctx,
+ 
+       if ((batch->flags & VCMD_SUBMIT_CMD2_FLAG_OUT_FENCE_FD) || batch->num_out_syncobj) {
+          int fence_fd = virgl_renderer_get_fence_fd(fence_id);
++         const int tr_from_renderer = fence_fd >= 0;
+          if (fence_fd < 0)
+             fence_fd = virgl_renderer_export_signalled_fence();
++         const int tr_signalled = !tr_from_renderer && fence_fd >= 0;
+          if (fence_fd < 0) {
+ #ifdef HAVE_EVENTFD_H
+             fence_fd = eventfd(1, EFD_CLOEXEC | EFD_NONBLOCK);
+@@ -2431,6 +2434,9 @@ static int vtest_submit_cmd2_batch(struct vtest_context *ctx,
+             }
+ #endif
+          }
++         { static unsigned tr_n; if (++tr_n <= 24 || tr_n % 600 == 0) fprintf(stderr, "neptune: fence-trace #%u: vtest out fence ring=%u submit=%p source=%s fd=%d\n", tr_n,
++                         batch->ring_idx, (void *)submit, tr_from_renderer ? "renderer" : tr_signalled ? "already-signalled" :
++                         submit->out_fence_wr >= 0 ? "pipe" : "none", fence_fd); }
+          if (batch->flags & VCMD_SUBMIT_CMD2_FLAG_OUT_FENCE_FD)
+             vtest_send_fd(ctx->out_fd, fence_fd);
+ #ifdef ENABLE_DRM

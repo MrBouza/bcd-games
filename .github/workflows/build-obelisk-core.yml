@@ -82,6 +82,10 @@ jobs:
           git clone -q https://github.com/Zagrios/neptune.git neptune
           git -C neptune checkout -q --detach "$NEPTUNE_REV"
           git -C neptune apply "$KIT/obelisk/patches/neptune-embedded.patch"
+          # neptune-*.patch: the render server (paths from the Neptune root), after Twenty's embedded patch.
+          for p in "$GITHUB_WORKSPACE"/third-party/obelisk-engine/engine-patches/neptune-*.patch; do
+            [ -f "$p" ] || continue; echo "applying $p"; git -C neptune apply "$p"
+          done
 
       - name: Build FEXCore
         run: |

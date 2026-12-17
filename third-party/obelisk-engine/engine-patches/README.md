@@ -2,7 +2,7 @@
 
 Applied by `.github/workflows/build-obelisk-core.yml` after Twenty's patches: `fex-*.patch` to Zagrios/FEX `2a17283`
 (`git -C voile/fex apply`), then `voile-*.patch` to voile-lkd `6748f96` (`git -C voile apply`: fexdarwin and LKD), each in
-name order.
+name order; `neptune-*.patch` go to the Neptune render server after Twenty's `neptune-embedded.patch` (`git -C neptune apply`).
 They stay in this fork: FEX upstream does not take AI-written code.
 
 | Patch | What |
@@ -13,6 +13,7 @@ They stay in this fork: FEX upstream does not take AI-written code.
 | `fex-rip-store-64.patch` | CPUID, SYSCALL/INT and breakpoints store the guest RIP into the context before calling out. In 32-bit code that store was 4 bytes, so the upper half of `CPUState::rip` kept whatever 64-bit code (Wine's WoW64 side) had left there, and the CPUID handler's 64-bit `rip += size` resumed at a non-guest address: PaladinsEAC.exe went to 0x6fff0041a5ae right after a CPUID (registers still holding "GenuineIntel"), reported as `NoExec instruction in entry block` (Dec 2026). The store is now 8 bytes; the value is the 32-bit-masked entry offset, so the upper half is zero. |
 | `fex-noexec-report.patch` | The decoder calls `obh_noexec_report` (if set) after `NoExec instruction in entry block`, with the address and whether it is inside the guest window. |
 | `voile-noexec-report.patch` | fexdarwin sets `obh_noexec_report` to a report of the guest thread: process, registers, the module and VMA of the block address and of RIP, code around RIP, return addresses on the stack. At most 4 per process; reads only. |
+| `neptune-fence-trace.patch` | Diagnostic. Every present on the Linux engine waited the full 1 s for its frame-done fence (`fence of present N not signaled after 1 s`, Brawlhalla at 1 fps, Dec 2026), so the render server logs `fence-trace` lines along that fence's path: the vtest out-fence and where its fd came from, the event ARM, the fence submit (paired or parked), an event token that resolves to no handle, the retire after N ms, and vtest's retire. The first 24 of each, then every 600th. Changes no behaviour. |
 
 `obelisk/ios/ObeliskHello/App/Engine.cpp` (not a patch, our copy of Twenty's source): `OBH_SLOT_POOL_MB` sizes the guest memory
 pool (64 MiB blocks; 4096 to 49152, a multiple of 64; 32768 when unset, as before).
