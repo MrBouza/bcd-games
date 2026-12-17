@@ -1,0 +1,58 @@
+diff --git a/Sources/XKit/DeveloperServices/App IDs/DeveloperServicesAddAppOperation.swift b/Sources/XKit/DeveloperServices/App IDs/DeveloperServicesAddAppOperation.swift
+index d009ad3..00426bb 100644
+--- a/Sources/XKit/DeveloperServices/App IDs/DeveloperServicesAddAppOperation.swift	
++++ b/Sources/XKit/DeveloperServices/App IDs/DeveloperServicesAddAppOperation.swift	
+@@ -177,11 +177,13 @@ public struct DeveloperServicesAddAppOperation: DeveloperServicesOperation {
+         let executableURL = app.appendingPathComponent(executable)
+ 
+         var entitlements: Entitlements
++        var originalEntitlements: Entitlements?
+         // if the executable doesn't already have entitlements, that's
+         // okay. We don't have to throw an error.
+         if let entitlementsData = try? await signer.analyze(executable: executableURL),
+             let decodedEntitlements = try? PropertyListDecoder().decode(Entitlements.self, from: entitlementsData) {
+             entitlements = decodedEntitlements
++            originalEntitlements = decodedEntitlements
+ 
+             if isFreeTeam {
+                 // re-assign rather than using updateEntitlements since the latter will
+@@ -236,6 +238,14 @@ public struct DeveloperServicesAddAppOperation: DeveloperServicesOperation {
+             signingInfo: signingInfo
+         ).perform()
+ 
++        if isFreeTeam, let originalEntitlements,
++            let profileEntitlements = try? mobileprovision.digest().entitlements {
++            let restored = entitlements.restoreGranted(from: originalEntitlements, profile: profileEntitlements)
++            if !restored.isEmpty {
++                print("Keeping entitlements the profile grants: \(restored.joined(separator: ", "))")
++            }
++        }
++
+         return ProvisioningInfo(
+             newBundleID: newBundleID,
+             entitlements: entitlements,
+diff --git a/Sources/XKit/Model/Entitlements/Entitlements.swift b/Sources/XKit/Model/Entitlements/Entitlements.swift
+index 6ebb00a..eed65be 100644
+--- a/Sources/XKit/Model/Entitlements/Entitlements.swift
++++ b/Sources/XKit/Model/Entitlements/Entitlements.swift
+@@ -53,6 +53,20 @@ public struct Entitlements: Sendable {
+         try updateEntitlements { $0 = new }
+     }
+ 
++    /// Puts back every entitlement of `original` that is missing here and that `profile` grants
++    /// (what SideStore and AltStore do). A free team keeps only the entitlements XKit knows, so an
++    /// App ID capability added by another tool (GetMoreRam's Increased Memory Limit) never reached the
++    /// signature. Returns the keys added.
++    @discardableResult
++    public mutating func restoreGranted(from original: Entitlements, profile: Entitlements) -> [String] {
++        var added: [String] = []
++        for (key, value) in original.dict where dict[key] == nil && profile.dict[key] != nil {
++            dict[key] = value
++            added.append(key)
++        }
++        return added.sorted()
++    }
++
+ }
+ 
+ extension Entitlements: Codable {

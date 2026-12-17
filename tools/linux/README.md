@@ -28,3 +28,22 @@ Take new parts from GitHub when something outside `app/` changes: `wine`, `FEX`,
 Linux engine in `third-party/obelisk-engine` (unless `engine` covers it), or resources such as the app icon.
 
 `macho_sign.py` is from NXNative for Windows (MIT, its licence is in the file).
+
+## Installing on a device with xtool (free Apple ID)
+
+xtool re-signs an app with only the entitlements it knows on a free team, so BCD lost
+`increased-memory-limit` even after GetMoreRam enabled it on the App ID. `xtool-keep-granted.patch` (for
+xtool `27c3022`) puts back every entitlement the app asks for that the provisioning profile grants, as SideStore
+does; one the profile lacks stays out, so the app still launches. Build the patched AppImage with xtool's own
+Dockerfile (about 20 minutes, once):
+
+```sh
+git clone https://github.com/xtool-org/xtool.git ~/xtool-src && cd ~/xtool-src && git checkout 27c3022
+git apply ~/bcd/tools/linux/xtool-keep-granted.patch
+podman build --target build-xtool -t xtool-bcd .
+podman create --name xtool-bcd-out xtool-bcd
+podman cp xtool-bcd-out:/xtool/Linux/packages/xtool-x86_64.AppImage ~/.local/bin/xtool && podman rm xtool-bcd-out
+```
+
+`xtool install` then prints `Keeping entitlements the profile grants: ...`.
+
