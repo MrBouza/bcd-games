@@ -309,6 +309,8 @@ commit 438afa4): #658 emu-ret-fastpath (`env.MADEIRA_EMU_RET_FASTPATH`, build/nt
 #656 sendport-cache (`env.MADEIRA_SENDPORT_CACHE`, build/wineserver/mach_ios.c). The copied lines keep their
 licence notice and credit comments. A build containing them is posted with its full source.
 
+BCD's tested per-game settings (recommended/recommendations.json version 102, 2026-12-14) are in build/bcd-recommendations/recommendations.json, unchanged; build/tools/gen-bcd-recommendations.py turns the lists for games Madeira has no list of its own for into GameRecommendations.bcdTitles (ported by MrBouza on 2026-12-22, under GPL-3.0 with BCD's terms).
+
 ## Microsoft Visual C++ runtime redistributables — NOT DISTRIBUTED
 
 Games built with MSVC require Microsoft's Visual C++ runtime DLLs. Those are

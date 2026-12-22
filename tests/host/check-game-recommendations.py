@@ -1057,6 +1057,17 @@ check(R.recommendation(windowsPath: #"C:\Games\Foo\foo.exe"#, steamAppID: nil)?.
       && R.recommendation(windowsPath: steam + #"\Portal 2"#, steamAppID: 620)?.id == "standard", "every other game: the standard list")
 check(R.recommendation(windowsPath: "", steamAppID: nil) == nil && R.recommendation(windowsPath: "C:\\", steamAppID: nil) == nil,
       "a path that names nothing has none")
+// (bcd-lists) BCD's tested lists (GameRecommendations.bcdTitles): a game none of Madeira's own lists names gets
+// BCD's, by App ID, by folder and by program; Madeira's own lists still win; ids are unique across both.
+check(id(steam + #"\Megabonk"#, 3405340) == "bcd-megabonk" && id(steam + #"\Megabonk"#) == "bcd-megabonk"
+      && id(#"C:\Games\Megabonk\Megabonk.exe"#) == "bcd-megabonk", "a BCD list by App ID, by folder and by program")
+check(id(#"C:\Games\Warcraft II BNE\Warcraft II BNE.exe"#) == "bcd-warcraft-2-bne", "a BCD list for a game outside Steam")
+check(R.recommendation(windowsPath: steam + #"\Balatro"#, steamAppID: 2379780)?.id == "bcd-balatro", "a BCD list over the standard list")
+check(id(steam + #"\DARK SOULS III"#) == "dark-souls-iii" && id(steam + #"\Hollow Knight"#, 367520) == "hollow-knight",
+      "Madeira's own lists still win")
+let bcdIDs = R.bcdTitles.map(\.list.id)
+check(bcdIDs.count > 300 && Set(bcdIDs).count == bcdIDs.count && bcdIDs.allSatisfy { $0.hasPrefix("bcd-") }
+      && Set(bcdIDs).isDisjoint(with: Set(R.all.map(\.id))), "BCD's ids are unique and none is Madeira's")
 let standardLines = GameProfile.parse(R.standard.config).count
 check(standardLines == 1 && R.note(R.standard).contains("standard settings: 1 config line (")
       && R.question(R.standard).contains("standard settings"), R.note(R.standard))
