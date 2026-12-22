@@ -221,6 +221,13 @@ The Direct3D 8 and DirectDraw routes (`env.MADEIRA_D3D8 = d3d9`, `env.MADEIRA_DD
 MrBouza on 2026-12-22, under GPL-3.0 with BCD's additional terms (`LICENSE-BCD.md`); the third-party sources they build
 are listed in the table above.
 
+The Steam DLC depots read from a DLC's own product info (`dlcOwnDepots` and `addingDLCDepots` in
+`app/Madeira/SwiftSteam/Library/SteamAppInfo.swift`, used by `SteamOwnedDLC.list` and the Steam download in
+`app/Madeira/SteamOwnedLibrary.swift`) are ported from BCD's `BCDSteamDLC.swift` (BCD 0.1.1014; portions by Bogdan Seniuc,
+thebcd69/bcd-games pull request #55) by MrBouza on 2026-12-22 and modified for Madeira that day (a depot the DLC's entry
+gives the game as its owner is taken too; an untagged game depot the DLC declares gets the DLC's tag), under GPL-3.0 with
+BCD's additional terms (`LICENSE-BCD.md`). Written with Claude.
+
 [BCD](https://github.com/thebcd69/bcd-games) is a GPL-3.0-or-later fork of Madeira by
 **thebcd69** (the same person as bahacan16 in the credits). Two sets of his work entered
 this repository through pull request #516 (merged 2026-11-01) without naming him, and
