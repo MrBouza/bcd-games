@@ -313,6 +313,8 @@ BCD's tested per-game settings (recommended/recommendations.json version 102, 20
 
 The Direct3D 9 vertex-buffer range refresh (build/dxmt-patches/0027-d3d9-vertex-range-per-draw.patch, env.DXMT_D9_VB_RANGE, and tests/host/check-dxmt-d9-vb-range.py) follows BCD's tools/patch-dxmt-d9-vb-range.py and its test, written again for Madeira's index-range code by MrBouza on 2026-12-22 (GPL-3.0 with BCD's terms; the new d3d9_vb_range.hpp is under DXMT's Zlib licence).
 
+The Steam client choice for Madeira Dock (the September and November 2026 client pins and the build choice in app/Madeira/SteamRuntime.swift, the choice in app/Madeira/MadeiraDockView.swift, and tests/host/check-dock-client-builds.py) follows BCD's SteamRuntime.swift and Settings > BCD Dock, ported by MrBouza on 2026-12-22 (GPL-3.0 with BCD's terms).
+
 ## Microsoft Visual C++ runtime redistributables — NOT DISTRIBUTED
 
 Games built with MSVC require Microsoft's Visual C++ runtime DLLs. Those are

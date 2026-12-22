@@ -3,6 +3,9 @@
 // Madeira Converter Exception: see LICENSE-EXCEPTION.md
 
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking   // URLSession on Linux (the host check); nothing on iOS
+#endif
 import zlib
 #if canImport(CryptoKit)
 import CryptoKit
@@ -19,20 +22,59 @@ enum SteamRuntimeFiles {
         let sha256: String
     }
     static let origin = "https://client-update.akamai.steamstatic.com/"
-    static let packages = [
+    // (dock-client-builds, from BCD round 660: Settings > Madeira Dock > Steam client) The Valve client builds Madeira can install, each one a
+    // build the Dock host checks steamclient64.dll against (madeira-dock src/client_layout.c; tests/host/check-dock-client-builds.py keeps
+    // the two lists equal). January 2026 stays the default. September 2026 (Valve's win64 manifest 1788400362, 2026-09-03) is for games
+    // that ask for a newer Steam interface than January's (Grim Dawn, Hades II, Enshrouded). November 2026 (manifest 1794536281,
+    // 2026-11-13) is Valve's newest the host knows. BCD checked the packages' sizes and SHA-256 sums against Valve's manifests and server,
+    // and each unpacked steamclient64.dll against the host's table. Includes work from BCD by thebcd69
+    // (https://github.com/thebcd69/bcd-games): these pins and the build choice, ported by MrBouza on 2026-12-22.
+    struct Build: Sendable, Equatable {
+        let id: Int
+        let title: String
+        let packages: [Package]
+        let clientSHA256: String
+        static func == (a: Build, b: Build) -> Bool { a.id == b.id }
+    }
+    static let january = Build(id: 202601, title: "January 2026", packages: [
         Package(file: "bins_win32.zip.23e34a6d4b10596a44561a5100dac5585d2517da", bytes: 59_544_006,
                 sha256: "8b712b2a3412a9066b7725f4e1c5cef9a7ca5b187b6585a5b92d25d09df0ba62"),
         Package(file: "bins_win64_win32.zip.f29d67dc38a4be027f1734802697c668621a6da1", bytes: 10_509_550,
                 sha256: "345f6e4bdc19b27ae53bf752c21e2d894e0e899d94823222fb426e890d1226b5"),
         Package(file: "steam_win32.zip.3e96965d109fc2d4cc14206b2fc4ec960a746ed3", bytes: 2_307_664,
                 sha256: "1369615c795b60de822876b4dc4042186cf58d0dc8f63ea1371167f667e16925")
-    ]
-    static let clientSHA256 = "71b391fe9f3e2006cbc81a5c75eef3eb4186012deabfdb2c8b7e8d4850ecf640"
+    ], clientSHA256: "71b391fe9f3e2006cbc81a5c75eef3eb4186012deabfdb2c8b7e8d4850ecf640")
+    static let september = Build(id: 202609, title: "September 2026", packages: [
+        Package(file: "bins_win64.zip.36f5d9202e79ab2aa3e3c5902e84bbd799d31fc0", bytes: 63_700_191,
+                sha256: "93f5b6bea0267fd85dc8cc823fdab5c5fb55d7f3a1deab0598acefef0e133bce"),
+        Package(file: "steam_win64_steamrow.zip.6f024698857e81681cf673422a8c1a4d06e2be7f", bytes: 2_668_385,
+                sha256: "5dbc39918056cc8b7815daaa181eb3fa19a264b25dab33f3d1ad631b79ee3bb8")
+    ], clientSHA256: "caba4826aa3501039d095aee1843a6bfb270fb43a3ab4455b2d6733223579fee")
+    static let november = Build(id: 202611, title: "November 2026", packages: [
+        Package(file: "bins_win64.zip.119a215939f1426cff28bdf03a5c55fcd865720c", bytes: 64_658_652,
+                sha256: "5c9337cc6712adc696db81d483cc63663559bcf8604539f6b745883f505526d6"),
+        Package(file: "steam_win64_steamrow.zip.42bca491d43dcfea62720044b1b8abdbb185b3fc", bytes: 2_696_423,
+                sha256: "3f23dea515f9ef1470fd69283603f6852a823598de0b11f743f97592e27bf49f")
+    ], clientSHA256: "669fa08e259277fbf5a1dfe15ce88afe734e89151194304b44d92f418dcc985b")
+    static let builds = [january, september, november]
+    /// Settings > Madeira Dock > Steam client (UserDefaults): 202609 September 2026, 202611 November 2026; anything else, or nothing,
+    /// January 2026. Choosing downloads nothing; the Download or Switch button does.
+    static let buildKey = "MadeiraDockClientBuild"
+    static var selected: Build {
+        let id = UserDefaults.standard.integer(forKey: buildKey)
+        return builds.first { $0.id == id } ?? january
+    }
+    static func build(sha: String) -> Build? { builds.first { $0.clientSHA256 == sha } }
+    /// The default build's pins, as before the choice existed.
+    static var packages: [Package] { january.packages }
+    static let clientSHA256 = january.clientSHA256
     /// (keep-nov-client) Client builds Dock supports and Madeira keeps from self-updating
-    /// (steam-pin-client, steam-pin-cfg; no reseed offered): the January build Madeira installs,
-    /// and the Nov 13 2026 build (Dock adapter 202611, madeira-dock/docs/CLIENT_LAYOUTS.md).
+    /// (steam-pin-client, steam-pin-cfg; no reseed offered): every build above, the January one Madeira
+    /// installs by default, and the Nov 13 2026 one (Dock adapter 202611, madeira-dock/docs/CLIENT_LAYOUTS.md)
+    /// that Steam's own updater used to bring. (dock-client-builds) September 2026 joins them.
     static let keptClientSHA256: Set<String> = [clientSHA256,
-        "669fa08e259277fbf5a1dfe15ce88afe734e89151194304b44d92f418dcc985b"]
+        "669fa08e259277fbf5a1dfe15ce88afe734e89151194304b44d92f418dcc985b",
+        "caba4826aa3501039d095aee1843a6bfb270fb43a3ab4455b2d6733223579fee"]
     static let relativeRoot = "Program Files (x86)/Steam"
     static let windowsRoot = "C:\\Program Files (x86)\\Steam"
 
@@ -146,6 +188,16 @@ enum SteamRuntimeFiles {
             cursor = next
         }
         try need(cursor == end)
+    }
+
+    /// (dock-client-builds) The build of the client in `root` (the Steam folder): nil when there is none, or it is no build above.
+    static func installedBuild(root: URL) -> Build? {
+        #if canImport(CryptoKit)
+        guard let data = try? Data(contentsOf: root.appendingPathComponent("steamclient64.dll"), options: .mappedIfSafe) else { return nil }
+        return build(sha: SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined())
+        #else
+        return nil
+        #endif
     }
 
     /// (steam-pin-client) Whether the file at `path` is exactly one of the kept client builds (keep-nov-client).
@@ -269,19 +321,36 @@ actor SteamRuntimeInstaller {
             || n.hasPrefix(".madeira-client-bak-") || n.hasPrefix(".dock-")
     }
     func reseed(prefix: URL, progress: @Sendable (String) async -> Void) async throws {
+        try await replaceClient(prefix: prefix, build: SteamRuntimeFiles.selected, switching: false, progress: progress)
+    }
+
+    /// (dock-client-builds, from BCD round 660) Settings > Madeira Dock > Steam client: replaces a supported client with another supported
+    /// build, the same way as the repair above. The old client's files move to ".madeira-client-bak-<time>" (nothing is deleted); the games,
+    /// saves and settings (steamapps, userdata, config) stay where they are; any failure puts the old client back.
+    func switchClient(prefix: URL, to build: SteamRuntimeFiles.Build, progress: @Sendable (String) async -> Void) async throws {
+        try await replaceClient(prefix: prefix, build: build, switching: true, progress: progress)
+    }
+
+    private func replaceClient(prefix: URL, build: SteamRuntimeFiles.Build, switching: Bool,
+                               progress: @Sendable (String) async -> Void) async throws {
         guard !busy, !reseeding, wine_process_is_running() == 0, wineserver_is_running() == 0 else {
             throw SteamRuntimeFiles.Failure.activeSession
         }
         reseeding = true; defer { reseeding = false }
         let fm = FileManager.default
         let root = prefix.appendingPathComponent("drive_c").appendingPathComponent(SteamRuntimeFiles.relativeRoot)
+        let dll = root.appendingPathComponent("steamclient64.dll").path
+        // A repair replaces only a client Dock does not support; a switch only a supported build other than the one asked for.
+        let replaceable = switching
+            ? SteamRuntimeFiles.installedBuild(root: root).map { $0 != build } ?? false
+            : !SteamRuntimeFiles.isPinnedClient(atPath: dll)
         guard root.standardizedFileURL.path == root.resolvingSymlinksInPath().standardizedFileURL.path,
-              fm.fileExists(atPath: root.appendingPathComponent("steamclient64.dll").path),
-              !SteamRuntimeFiles.isPinnedClient(atPath: root.appendingPathComponent("steamclient64.dll").path) else {
-            SteamRuntimeFiles.lastConflict = "no client to replace"
+              fm.fileExists(atPath: dll), replaceable else {
+            SteamRuntimeFiles.lastConflict = switching ? "the client is already that build, or not a supported one" : "no client to replace"
             throw SteamRuntimeFiles.Failure.conflict
         }
         let backup = root.appendingPathComponent(".madeira-client-bak-\(Int(Date().timeIntervalSince1970))")
+        SteamLog.event("[dock-client] \(switching ? "switch" : "repair"): installing build \(build.id); the old client goes to \(backup.lastPathComponent)")
         await progress("Setting the old Steam client aside…")
         try fm.createDirectory(at: backup, withIntermediateDirectories: true)
         var moved: [String] = []
@@ -290,7 +359,7 @@ actor SteamRuntimeInstaller {
                 try fm.moveItem(at: root.appendingPathComponent(name), to: backup.appendingPathComponent(name))
                 moved.append(name)
             }
-            try await prepareFiles(prefix: prefix, progress: progress)
+            try await prepareFiles(prefix: prefix, build: build, keepPlayerFiles: true, progress: progress)
         } catch {
             // Restore the old client: anything prepare() already wrote under a moved name is
             // removed first. The backup folder is deleted only when every item is back.
@@ -311,10 +380,13 @@ actor SteamRuntimeInstaller {
     /// (dock-client-reseed) A reseed holds the installer: a second prepare() cannot interleave at its awaits.
     func prepare(prefix: URL, progress: @Sendable (String) async -> Void) async throws {
         guard !reseeding else { throw SteamRuntimeFiles.Failure.activeSession }
-        try await prepareFiles(prefix: prefix, progress: progress)
+        try await prepareFiles(prefix: prefix, build: SteamRuntimeFiles.selected, keepPlayerFiles: false, progress: progress)
     }
 
-    private func prepareFiles(prefix: URL, progress: @Sendable (String) async -> Void) async throws {
+    /// `build`: the client to install (dock-client-builds). `keepPlayerFiles`: a repair or switch, where the games, saves and settings
+    /// stayed in the Steam folder; a package file under one of them that is already there is left as it is, not a conflict.
+    private func prepareFiles(prefix: URL, build: SteamRuntimeFiles.Build, keepPlayerFiles: Bool,
+                              progress: @Sendable (String) async -> Void) async throws {
         guard !busy, wine_process_is_running() == 0, wineserver_is_running() == 0 else {
             throw SteamRuntimeFiles.Failure.activeSession
         }
@@ -348,9 +420,10 @@ actor SteamRuntimeInstaller {
         let session = URLSession(configuration: configuration, delegate: SteamRuntimeRedirects(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         var names = Set<String>(), files: [String] = []
-        for (index, package) in SteamRuntimeFiles.packages.enumerated() {
+        SteamLog.event("[dock-client] download: build \(build.id) (\(build.packages.count) packages)")
+        for (index, package) in build.packages.enumerated() {
             try Task.checkCancellation()
-            await progress("Downloading Steam components (\(index + 1) of \(SteamRuntimeFiles.packages.count))…")
+            await progress("Downloading Steam components (\(index + 1) of \(build.packages.count))…")
             let url = URL(string: SteamRuntimeFiles.origin + package.file)!
             let (temporary, response) = try await session.download(from: url)
             defer { try? fm.removeItem(at: temporary) }
@@ -370,7 +443,7 @@ actor SteamRuntimeInstaller {
                 files.append(name)
             }
         }
-        guard Self.hash(try Data(contentsOf: stage.appendingPathComponent("steamclient64.dll"))) == SteamRuntimeFiles.clientSHA256,
+        guard Self.hash(try Data(contentsOf: stage.appendingPathComponent("steamclient64.dll"))) == build.clientSHA256,
               files.contains("steam.exe") else { throw SteamRuntimeFiles.Failure.invalidPackage }
         try Task.checkCancellation()
         guard wine_process_is_running() == 0, wineserver_is_running() == 0 else { throw SteamRuntimeFiles.Failure.activeSession }
@@ -399,6 +472,8 @@ actor SteamRuntimeInstaller {
         for name in files {
             let target = try SteamRuntimeFiles.destination(SteamRuntimeFiles.relativeRoot + "/" + name, under: drive)
             if fm.fileExists(atPath: target.path), !fm.contentsEqual(atPath: target.path, andPath: stage.appendingPathComponent(name).path) {
+                // The commit below skips a file that is there, so the player's copy stays.
+                if keepPlayerFiles, let first = name.split(separator: "/").first, Self.reseedKeeps(String(first)) { continue }
                 SteamRuntimeFiles.lastConflict = name
                 throw SteamRuntimeFiles.Failure.conflict
             }

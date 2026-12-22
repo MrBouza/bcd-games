@@ -18,16 +18,18 @@ source = root / 'app/Madeira/SteamRuntime.swift'
 text = source.read_text()
 assert 'static let origin = "https://client-update.akamai.steamstatic.com/"' in text
 pins = re.findall(r'Package\(file: "([^"]+)", bytes: ([0-9_]+),\s*sha256: "([0-9a-f]+)"\)', text)
-assert len(pins) == 3 and all(len(s) == 64 and int(b.replace('_', '')) > 0 and '/' not in f for f, b, s in pins), pins
-client = re.search(r'static let clientSHA256 = "([0-9a-f]{64})"', text).group(1)
+# (dock-client-builds) three client builds: January's three packages, September's and November's two each
+assert len(pins) == 7 and all(len(s) == 64 and int(b.replace('_', '')) > 0 and '/' not in f for f, b, s in pins), pins
+clients = re.findall(r'clientSHA256: "([0-9a-f]{64})"\)', text)
+assert len(clients) == 3, clients
 layouts = root / 'madeira-dock/src/client_layout.c'
 if layouts.exists():
-    assert f'"{client}"' in layouts.read_text(), 'the pinned client DLL is not a build the Dock host supports'
-    print('PASS: pinned client DLL is a build the pinned Dock host supports')
+    assert all(f'"{c}"' in layouts.read_text() for c in clients), 'a pinned client DLL is not a build the Dock host supports'
+    print('PASS: every pinned client DLL is a build the pinned Dock host supports')
 else:
     print('SKIP: madeira-dock not checked out; client pin cross-check not run')
 assert 'url?.host == "client-update.akamai.steamstatic.com"' in text and 'url?.scheme == "https"' in text
-print('PASS: three pinned packages from one HTTPS Valve host; redirects stay on it')
+print('PASS: seven pinned packages (three client builds) from one HTTPS Valve host; redirects stay on it')
 with tempfile.TemporaryDirectory(prefix='madeira-runtime-') as tmp:
     tmp = Path(tmp)
     (tmp/'module.modulemap').write_text('module zlib [system] { header "/usr/include/zlib.h" export * link "z" }')
