@@ -148,8 +148,16 @@ struct SteamOwnedDLC: Codable, Identifiable, Hashable, Sendable {
                 return overflow ? UInt64.max : next
             }
         }
+        // Depots a DLC declares in its own product info (BCD's dlcOwnDepots): the
+        // game may list them without a manifest or without naming the DLC.
+        let gameAppID = game.appID
+        let merged = game.addingDLCDepots(ids.prefix(1024).flatMap { owned[$0]?.dlcOwnDepots(gameAppID: gameAppID) ?? [] })
         return ids.prefix(1024).map { id in
-            let depots = game.dlcDepots(id)
+            let depots = merged.dlcDepots(id)
+            if depots.isEmpty {
+                let reasons = merged.dlcDepotReasons(id)
+                if !reasons.isEmpty { SteamLog.event("[steam-dlc] app=\(gameAppID) dlc=\(id) no-download depots=\(reasons)") }
+            }
             let download = total(depots) { $0.publicDownloadBytes > 0 ? $0.publicDownloadBytes : $0.maxSize }
             let install = total(depots) { $0.publicSizeBytes > 0 ? $0.publicSizeBytes : ($0.publicDownloadBytes > 0 ? $0.publicDownloadBytes : $0.maxSize) }
             let name = owned[id]?.name ?? ""
@@ -1823,6 +1831,19 @@ final class SteamOwnedLibrary: ObservableObject {
             // package often lists the DLC app but not its depots (New Vegas's
             // Courier's Stash). Steam still refuses a key for anything not owned.
             let ownedApps = Self.dlcEnabled ? Set((game(appID)?.dlc ?? []).map { UInt32($0.id) }) : []
+            // Depots the owned DLC declare in their own product info (BCD's
+            // dlcOwnDepots, see SteamOwnedDLC.list): Phantom Liberty's 2138330.
+            if !ownedApps.isEmpty {
+                do {
+                    let own = try await fetcher.fetchAppInfos(appIDs: Array(ownedApps.sorted().prefix(64)))
+                    let before = Set(info.depots.filter { $0.dlcAppID != nil && $0.publicManifestID != nil }.map(\.depotID))
+                    info = info.addingDLCDepots(own.flatMap { $0.dlcOwnDepots(gameAppID: UInt32(appID)) })
+                    let added = Set(info.depots.filter { $0.dlcAppID != nil && $0.publicManifestID != nil }.map(\.depotID)).subtracting(before)
+                    if !added.isEmpty { SteamLog.event("[steam-dlc] app=\(appID) depots from DLC info=\(added.sorted().map(String.init).joined(separator: ","))") }
+                } catch {
+                    SteamLog.event("[steam-dlc] app=\(appID) DLC app info failed: \(error)")
+                }
+            }
             let dlcDepots = Set(info.depots.filter { $0.dlcAppID.map { ownedApps.contains($0) } ?? false }.map(\.depotID))
             // The version the player picked (SteamBranch); a beta code is checked with Steam again.
             let branch = SteamBranch.chosen(appID)

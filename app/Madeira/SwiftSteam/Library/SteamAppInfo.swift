@@ -272,7 +272,7 @@ struct SteamAppInfo {
     /// Every depot with why it was or was not selected, for the install log
     /// ("sel", or the first failing rule). IDs and flags only.
     func depotSelectionSummary(os: String = "windows", arch: String = "64",
-                               language: String? = nil, ownedDLC: Set<UInt32> = [], limit: Int = 24) -> String {
+                               language: String? = nil, ownedDLC: Set<UInt32> = [], limit: Int = 64) -> String {
         let language = language ?? depotLanguage
         let chosen = Set(installDepots(os: os, arch: arch, language: language, ownedDLC: ownedDLC).map(\.depotID))
         return depots.sorted { $0.depotID < $1.depotID }.prefix(limit).map { d in
@@ -306,6 +306,72 @@ struct SteamAppInfo {
                    language: String? = nil) -> [DepotInfo] {
         let own = Set(depots.filter { $0.dlcAppID == dlcID }.map(\.depotID))
         return installDepots(os: os, arch: arch, language: language, ownedDLC: own).filter { $0.dlcAppID == dlcID }
+    }
+
+    // Includes work from BCD by thebcd69 (https://github.com/thebcd69/bcd-games):
+    // dlcOwnDepots / addingDLCDepots from BCD's BCDSteamDLC.swift (GPL-3.0-only),
+    // modified for Madeira on 2026-12-22 (a depot the DLC's own entry tags with
+    // the game as its owner is taken too, and an untagged game depot the DLC
+    // declares is tagged). Written with Claude.
+
+    /// The depots this app (a DLC app's own product info) declares itself, tagged
+    /// as that DLC's: the ones with a public manifest. Some DLC are listed by the
+    /// game without a manifest or without `dlcappid` (Cyberpunk 2077: Phantom
+    /// Liberty, depot 2138330, showed "No download" while Valve's client
+    /// installs it); their content is in the DLC's own product info. A depot
+    /// another app owns stays out unless that app is the game (`gameAppID`).
+    func dlcOwnDepots(gameAppID: UInt32) -> [DepotInfo] {
+        depots.filter { $0.publicManifestID != nil && ($0.fromApp == nil || $0.fromApp == gameAppID) }.map { depot in
+            var tagged = depot
+            tagged.dlcAppID = appID
+            tagged.fromApp = nil
+            return tagged
+        }
+    }
+
+    /// A copy of this app with the DLC depots `extra` (dlcOwnDepots of the owned
+    /// DLC apps). A depot the app lists already keeps its own entry when that
+    /// names a manifest (it only gets the DLC tag if it had none); one without a
+    /// manifest takes the DLC's entry, keeping the app's own filters.
+    func addingDLCDepots(_ extra: [DepotInfo]) -> SteamAppInfo {
+        guard !extra.isEmpty else { return self }
+        var copy = self
+        for depot in extra {
+            if let index = copy.depots.firstIndex(where: { $0.depotID == depot.depotID }) {
+                let local = copy.depots[index]
+                if local.dlcAppID == nil { copy.depots[index].dlcAppID = depot.dlcAppID }
+                guard local.publicManifestID == nil else { continue }
+                copy.depots[index].manifests = depot.manifests
+                copy.depots[index].publicDownloadBytes = depot.publicDownloadBytes
+                copy.depots[index].publicSizeBytes = depot.publicSizeBytes
+                copy.depots[index].fromApp = nil
+                if local.oslist.isEmpty { copy.depots[index].oslist = depot.oslist }
+                if local.osarch.isEmpty { copy.depots[index].osarch = depot.osarch }
+                if local.language.isEmpty { copy.depots[index].language = depot.language }
+                if copy.depots[index].maxSize == 0 { copy.depots[index].maxSize = depot.maxSize }
+            } else {
+                copy.depots.append(depot)
+            }
+        }
+        return copy
+    }
+
+    /// Why each depot naming `dlcID` was left out of its download, for the log
+    /// ("2138330:nomanifest"); empty when none names it.
+    func dlcDepotReasons(_ dlcID: UInt32, os: String = "windows", arch: String = "64") -> String {
+        let chosen = Set(dlcDepots(dlcID, os: os, arch: arch).map(\.depotID))
+        return depots.filter { $0.dlcAppID == dlcID || $0.depotID == dlcID }.sorted { $0.depotID < $1.depotID }.map { d -> String in
+            let why: String
+            if chosen.contains(d.depotID) { why = "sel" }
+            else if d.dlcAppID == nil { why = "untagged" }
+            else if !d.supports(os: os) { why = "os" }
+            else if d.isSharedInstall { why = "shared" }
+            else if d.manifestID(branch) == nil { why = d.fromApp.map { "nomanifest<\($0)" } ?? "nomanifest" }
+            else if d.lowViolence { why = "lowviolence" }
+            else if !d.osarch.isEmpty && d.osarch != arch { why = "arch" }
+            else { why = "lang" }
+            return "\(d.depotID):\(why)"
+        }.joined(separator: ",")
     }
 
     /// The DLC this app knows: the ones it lists and the ones its depots name,
