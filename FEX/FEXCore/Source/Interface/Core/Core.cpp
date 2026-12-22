@@ -1176,6 +1176,23 @@ extern "C" void FEX_MadeiraIRCapMark(uint64_t GuestRIP);
 extern "C" void FEX_MadeiraIRCapClear();
 extern "C" uint64_t FEX_MadeiraIRCapCurrentRIP();
 
+// fex-moffs-rip (ported from BCD 0.1.1023 tools/patch-fex-ios-moffs-rip.py, Copyright 2026 thebcd69 (BCD), GPL-3.0-only, see LICENSE-BCD.md; modified for Madeira 2026-12-21: no change, it was opt-in).
+// env MADEIRA_FEX_MOFFS_RIP=1 gives MOV moffs
+// (opcodes A0-A3) a guest-RIP entry like every other memory instruction. CanHaveSideEffects knows the GPR/RIP/SIB memory operands
+// but not the literal address of MOV moffs, so the inline self-modifying-code handler resumed in front of such a store and ran the
+// register-only instructions before it twice. The entry emits no host instruction. Unset or any other value: unchanged. Read once.
+static bool MadeiraMoffsRip(const FEXCore::X86Tables::X86InstInfo* TableInfo) {
+  static const bool On = [] {
+    const char* Env = getenv("MADEIRA_FEX_MOFFS_RIP");
+    const bool Value = Env && Env[0] == '1' && Env[1] == '\0';
+    if (Value) {
+      LogMan::Msg::IFmt("[fex-moffs] MADEIRA_FEX_MOFFS_RIP=1: MOV moffs instructions record their guest RIP");
+    }
+    return Value;
+  }();
+  return On && TableInfo && (TableInfo->Flags & FEXCore::X86Tables::InstFlags::FLAGS_MEM_OFFSET);
+}
+
 ContextImpl::GenerateIRResult
 ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t GuestRIP, bool ExtendedDebugInfo, uint64_t MaxInst) {
   FEXCORE_PROFILE_SCOPED("GenerateIR");
@@ -1402,7 +1419,8 @@ ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t Gue
         // that more explicitly later.
         Thread->OpDispatcher->FlushRegisterCache(true);
 
-        if (ExtendedDebugInfo || Thread->OpDispatcher->CanHaveSideEffects(TableInfo, DecodedInfo)) {
+        if (ExtendedDebugInfo || Thread->OpDispatcher->CanHaveSideEffects(TableInfo, DecodedInfo) ||
+            MadeiraMoffsRip(TableInfo)) { // fex-moffs-rip: MADEIRA_FEX_MOFFS_RIP=1
           Thread->OpDispatcher->_GuestOpcode(InstAddress - GuestRIP);
         }
 
@@ -1898,7 +1916,73 @@ static void IosMonoTryActivate(ContextImpl* CTX, FEXCore::Core::InternalThreadSt
 }
 #endif
 
+#if defined(FEX_IOS_HOST) && defined(_WIN32)
+// fex-exit-runaway (ported from BCD 0.1.1023 tools/patch-fex-ios-exit-runaway.py, Copyright 2026 thebcd69 (BCD), GPL-3.0-only, see LICENSE-BCD.md; modified for Madeira 2026-12-21: opt-in, env.MADEIRA_FEX_EXIT_RUNAWAY = 1).
+// ntdll's, as JIT.cpp declares NtTerminateProcess
+extern "C" unsigned char RtlDllShutdownInProgress(void);
+extern "C" int32_t NtTerminateProcess(void* ProcessHandle, int32_t ExitStatus);
+#endif
+// fex-spin-park (ported from BCD 0.1.1023 tools/patch-fex-ios-spin-park.py, Copyright 2026 thebcd69 (BCD), GPL-3.0-only, see LICENSE-BCD.md; modified for Madeira 2026-12-21: no change, it was opt-in). MADEIRA_FEX_PARK_RIP.
+#ifdef FEX_IOS_HOST
+namespace {
+struct SpinParkList {
+  uint64_t Rip[8];
+  int N;
+};
+const SpinParkList& SpinParkAddresses() {
+  static const SpinParkList List = [] {
+    SpinParkList L {};
+    const char* Env = getenv("MADEIRA_FEX_PARK_RIP");
+    while (Env && *Env && L.N < 8) {
+      char* End = nullptr;
+      const uint64_t V = strtoull(Env, &End, 16);
+      if (End == Env) {
+        break;
+      }
+      if (V) {
+        L.Rip[L.N++] = V;
+      }
+      if (*End != ',' && *End != ';') {
+        break;
+      }
+      Env = End + 1;
+    }
+    if (L.N) {
+      LogMan::Msg::EFmt("[spin-park] MADEIRA_FEX_PARK_RIP: {} address(es); threads starting there run in the background "
+                        "state",
+                        L.N);
+    }
+    return L;
+  }();
+  return List;
+}
+void SpinParkSelf(uint64_t GuestRIP) {
+  register uint64_t X0 asm("x0") = 3;      // PRIO_DARWIN_THREAD
+  register uint64_t X1 asm("x1") = 0;      // this thread
+  register uint64_t X2 asm("x2") = 0x1000; // PRIO_DARWIN_BG
+  register uint64_t X16 asm("x16") = 96;   // SYS_setpriority
+  uint64_t Failed;
+  asm volatile("str x18, [sp, #-16]!\n"
+               "svc #0x80\n"
+               "cset %[F], cs\n"
+               "ldr x18, [sp], #16\n"
+               : "+r"(X0), "+r"(X1), "+r"(X2), "+r"(X16), [F] "=r"(Failed)
+               :
+               : "x17", "memory", "cc");
+  LogMan::Msg::EFmt("[spin-park] thread starting at {:#x}: background state {}", GuestRIP,
+                    Failed ? fextl::fmt::format("REFUSED (errno {})", X0) : fextl::string("on"));
+}
+} // namespace
+#endif
+
 uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestRIP, uint64_t MaxInst) {
+#if defined(FEX_IOS_HOST) && defined(_WIN32)
+  // fex-exit-runaway: read on the first compile of the process, while the C runtime is alive
+  static const bool IosExitRunawayOn = [] {
+    const char* E = getenv("MADEIRA_FEX_EXIT_RUNAWAY");
+    return E && E[0] == '1';
+  }();
+#endif
   if constexpr (BLOCK_DEBUGGING) {
     // Block debugging logic is hand-written and needs to be handled with care.
     // Force MaxInst to only be one in this case.
@@ -1912,6 +1996,17 @@ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_
 
   auto Thread = Frame->Thread;
   FEXCORE_PROFILE_SCOPED("CompileBlock");
+#ifdef FEX_IOS_HOST
+  // fex-spin-park: a thread's first block is compiled (or found) on that thread, through its own lookup cache.
+  if (const auto& Park = SpinParkAddresses(); Park.N) {
+    for (int i = 0; i < Park.N; ++i) {
+      if (Park.Rip[i] == GuestRIP) {
+        SpinParkSelf(GuestRIP);
+        break;
+      }
+    }
+  }
+#endif
   FEXCORE_PROFILE_ACCUMULATION(Thread, AccumulatedJITTime);
 
 #if defined(FEX_IOS_HOST) && defined(ARCHITECTURE_arm64ec)
@@ -2309,6 +2404,19 @@ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_
    * Back to IsAddressInCodeBuffer alone, which is sound with no discrimination needed: FEX's own
    * emitted code is never guest code under any classification. */
   if (GuestRIP >= 0x7400000000ULL || RIPInFEXCodeBuffer) {
+#if defined(FEX_IOS_HOST) && defined(_WIN32)
+    /* fex-exit-runaway: the loader is shutting this process down and the emulator, torn down by its DLL detach, was asked
+     * for a host address: nothing that runs now can be emulated. End the process the way the loader was about to (its second
+     * NtTerminateProcess) instead of compiling the same page for ever. Only with MADEIRA_FEX_EXIT_RUNAWAY=1. */
+    if (IosExitRunawayOn && (GuestRIP >= 0x7c00000000ULL || RIPInFEXCodeBuffer) && RtlDllShutdownInProgress()) {
+      static std::atomic<uint32_t> ExitRunaway {0};
+      if (ExitRunaway.fetch_add(1, std::memory_order_relaxed) == 0) {   // the first hit only
+        LogMan::Msg::EFmt("[exit-runaway] the process is shutting down and the emulator was asked for host address {:#x}: "
+                          "ending the process (STATUS_PROCESS_IS_TERMINATING)", GuestRIP);
+        NtTerminateProcess(reinterpret_cast<void*>(-1), static_cast<int32_t>(0xC000010A)); // STATUS_PROCESS_IS_TERMINATING
+      }
+    }
+#endif
     static uint32_t BogusRIPCount = 0;
     if (BogusRIPCount < 16) {
       BogusRIPCount++;
@@ -3336,6 +3444,27 @@ static bool IosSkipInvalidationCallRetReset(FEXCore::Core::InternalThreadState* 
 
 void ContextImpl::InvalidateThreadCachedCodeRange(FEXCore::Core::InternalThreadState* Thread, uint64_t Start, uint64_t Length) {
   LOGMAN_THROW_A_FMT(CodeInvalidationMutex.try_lock() == false, "CodeInvalidationMutex needs to be unique_locked here");
+#ifdef FEX_IOS_HOST
+  /* fex-inval-null-thread (ported from BCD 0.1.1023 tools/patch-fex-ios-inval-null-thread.py, Copyright 2026 thebcd69 (BCD), GPL-3.0-only, see LICENSE-BCD.md; modified for Madeira 2026-12-21: opt-in).
+   * A thread without a decoder or a lookup cache has nothing cached to drop; walking into it faulted with this mutex and the
+   * thread mutex held, and every game thread then waited for ever. With MADEIRA_FEX_INVAL_NULL_THREAD=1 it is skipped and
+   * reported (at most 8 times a run). */
+  static const bool IosInvalNullThreadOn = [] {
+    const char* E = getenv("MADEIRA_FEX_INVAL_NULL_THREAD");
+    return E && E[0] == '1';
+  }();
+  if (IosInvalNullThreadOn && (!Thread || !Thread->FrontendDecoder || !Thread->LookupCache)) {
+    static std::atomic<unsigned> NullN {0};
+    if (NullN.fetch_add(1, std::memory_order_relaxed) < 8) {
+      LogMan::Msg::EFmt("[inval-null] Thread={} CurrentFrame={} Decoder={} Lookup={} range={:#x}+{:#x}: a thread state without its "
+                        "caches is skipped",
+                        static_cast<void*>(Thread), Thread ? static_cast<void*>(Thread->CurrentFrame) : nullptr,
+                        Thread ? static_cast<void*>(Thread->FrontendDecoder.get()) : nullptr,
+                        Thread ? static_cast<void*>(Thread->LookupCache.get()) : nullptr, Start, Length);
+    }
+    return;
+  }
+#endif
 
   // Ensures now-modified mappings aren't cached as being in their previous non-executable state.
   // Accessing FrontendDecoder is safe as the thread's code invalidation mutex must be locked here.
@@ -3447,9 +3576,60 @@ void ContextImpl::RemoveCustomIREntrypoint(FEXCore::Core::InternalThreadState* T
 }
 
 
+#ifdef FEX_IOS_HOST
+/* fex-mono-bp-unlocked-miss (ported from BCD 0.1.1023 tools/patch-fex-ios-mono-bp-unlocked-miss.py, Copyright 2026 thebcd69 (BCD), GPL-3.0-only, see LICENSE-BCD.md; modified for Madeira 2026-12-21: no change, it was opt-in).
+ * MADEIRA_MONO_BP_UNLOCKED_MISS=1 opts in (read once). See MonoBackpatcherWrite. */
+static bool IosMonoMissUnlocked() {
+  /* A plain tri-state like the other switches of this module (no guarded static); two threads that race here read the same environment. */
+  static int On = -1;
+  if (On < 0) {
+    const char* Env = getenv("MADEIRA_MONO_BP_UNLOCKED_MISS");
+    On = (Env && Env[0] == '1' && !Env[1]) ? 1 : 0;
+  }
+  return On == 1;
+}
+#endif
+
 void ContextImpl::MonoBackpatcherWrite(FEXCore::Core::CpuStateFrame* Frame, uint8_t Size, uint64_t Address, uint64_t Value) {
   auto Thread = Frame->Thread;
   auto CTX = static_cast<ContextImpl*>(Thread->CTX);
+#ifdef FEX_IOS_HOST
+  if (IosMonoMissUnlocked() && (Size == 4 || Size == 8)) {
+    /* fex-mono-bp-unlocked-miss: the store of an alias MISS runs without CodeInvalidationMutex. The direct store to a
+     * read+execute page raises an access violation inside this native function; the exception leaves it without running the
+     * lock's destructor and the thread then waits for the mutex it still owns ("[fexlock] STUCK write-wait", owner == waiter;
+     * Kindergarten, Mycopunk, Skate Story, build 622). A hit is stored through the alias under the mutex as before. */
+    uint64_t RW = 0;
+    {
+      auto lk = GuardSignalDeferringSection(CTX->CodeInvalidationMutex, Thread);
+      RW = IosMonoResolveRW(Address, Size);
+      ios_fex_mono_count_helper(RW ? 0 : 1);
+      if (RW) {
+        if (Size == 8) {
+          *reinterpret_cast<uint64_t*>(RW) = Value;
+        } else {
+          *reinterpret_cast<uint32_t*>(RW) = Value;
+        }
+      }
+    }
+    if (!RW) {
+      static std::atomic<int> MissLog {0};
+      if (MissLog.fetch_add(1, std::memory_order_relaxed) < 8) {
+        LogMan::Msg::EFmt("[mono-bp] RW miss: guest {:x} size {}: the direct store runs outside CodeInvalidationMutex "
+                          "(MADEIRA_MONO_BP_UNLOCKED_MISS=1, mono-bp-unlocked-miss-v1)",
+                          Address, Size);
+      }
+      const uint64_t Dest = Address + CTX->GetGuestBase();
+      if (Size == 8) {
+        *reinterpret_cast<uint64_t*>(Dest) = Value;
+      } else {
+        *reinterpret_cast<uint32_t*>(Dest) = Value;
+      }
+    }
+    CTX->SyscallHandler->InvalidateGuestCodeRange(Thread, Address, Size);
+    return;
+  }
+#endif
   const auto Store = [Size](uint64_t To, uint64_t V) {
     if (Size == 8) {
       *reinterpret_cast<uint64_t*>(To) = V;

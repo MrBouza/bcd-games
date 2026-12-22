@@ -181,6 +181,17 @@ EOF
     echo "== installed DXMT i386 d3d11/dxgi/d3d10core/winemetal and d3d9 (shim + emulated) =="
 fi
 
+# --------------------------------------------- Direct3D 8 and DirectDraw routes
+# From BCD (thebcd69/bcd-games, round 602), ported 2026-12-22: crosire's d3d8to9 and FunkyFr3sh's cnc-ddraw
+# (third-party/), built for i686 and installed as d3d8to9.dll and cnc-ddraw.dll NEXT TO Wine's d3d8.dll and
+# ddraw.dll, which stay the default. A game gets them only with env.MADEIRA_D3D8 = d3d9 / env.MADEIRA_DDRAW = cnc
+# (WineProcessBridge.m, madeira_link_wow_routes). A failure leaves the farm as it was (the scripts warn and exit 1).
+# MADEIRA_WOW_ROUTES=0 skips both.
+if [ $# -eq 0 ] && [ "${MADEIRA_WOW_ROUTES:-1}" != 0 ]; then
+    MINGW="$TC" SHIP_DIR="$DEST" "$R/build/wine-i386/build-d3d8to9.sh" || true
+    MINGW="$TC" SHIP_DIR="$DEST" "$R/build/wine-i386/build-cnc-ddraw.sh" || true
+fi
+
 # ----------------------------------------------------------- import closure
 # Every DLL an installed module imports must be in the farm (api-ms-win-* is
 # resolved through apisetschema.dll, which the breadth set includes).

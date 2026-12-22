@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright 2026 125hz
 // Madeira Converter Exception: see LICENSE-EXCEPTION.md
+// Portions copyright 2026 thebcd69 (BCD): the "Steam client" build choice in this sheet follows BCD 0.1.1023's
+// Settings > Dock section (app/Madeira/BCDDock.swift, https://github.com/thebcd69/bcd-games), GPL-3.0-only,
+// rewritten for Madeira's sheet in December 2026. See LICENSE-BCD.md.
 
 import SwiftUI
 
@@ -66,6 +69,10 @@ final class MadeiraDockModel: ObservableObject {
     @Published private(set) var installRunNext: [Int: Bool] = [:]
     /// App ID -> the Record as done / Reset request its next Dock start applies.
     @Published private(set) var installRequest: [Int: DockInstallRequest] = [:]
+    /// (dock-client-choice) The supported client build in the prefix (202601, 202609, 202611); nil: none, or not a known one.
+    @Published private(set) var installedBuild: Int?
+    /// (dock-client-choice) The build Settings chose; a download or a switch installs it.
+    @Published private(set) var chosenBuild = SteamRuntimeFiles.selected.id
 
     private var watch: Task<Void, Never>?
 
@@ -74,6 +81,8 @@ final class MadeiraDockModel: ObservableObject {
         let drive = MadeiraDock.drive, prefix = MadeiraDock.prefix
         Task.detached(priority: .userInitiated) {
             let found = MadeiraDock.games(drive: drive)
+            let build = SteamRuntimeFiles.installedBuild(drive: drive)?.id
+            await MainActor.run { self.installedBuild = build; self.chosenBuild = SteamRuntimeFiles.selected.id }
             var programs: [Int: Int] = [:], runNext: [Int: Bool] = [:], requests: [Int: DockInstallRequest] = [:]
             if DockInstallers.choiceEnabled {
                 let ledger = DockInstallLedger.load(prefix: prefix)
@@ -124,13 +133,28 @@ final class MadeiraDockModel: ObservableObject {
         }
     }
 
+    /// (dock-client-choice) Saves the choice of client build. Nothing is downloaded or moved here: the Download or
+    /// Switch button does that.
+    func setClientBuild(_ id: Int) {
+        let build = SteamRuntimeFiles.build(id: id)
+        UserDefaults.standard.set(build.id, forKey: SteamRuntimeFiles.buildKey)
+        chosenBuild = SteamRuntimeFiles.selected.id
+        SteamLog.event("[dock-client] chosen build \(chosenBuild) (Madeira Dock sheet)")
+    }
+
+    /// (dock-client-choice) True when a known client build is installed and Settings chose another one.
+    var canSwitchClient: Bool { clientInstalled && installedBuild != nil && installedBuild != chosenBuild }
+
+    /// (dock-client-choice) Replaces the installed client build with the chosen one; games, saves and sign-in stay.
+    func switchClient() { reseedClient(switching: true) }
+
     /// (dock-client-reseed) Opt-in: replaces a client Dock does not support with the pinned build.
-    func reseedClient() {
+    func reseedClient(switching: Bool = false) {
         guard !preparing else { return }
         preparing = true; error = nil; progress = "Starting…"
         Task { @MainActor in
             do {
-                try await SteamRuntimeInstaller.shared.reseed(prefix: MadeiraDock.prefix) { text in
+                try await SteamRuntimeInstaller.shared.reseed(prefix: MadeiraDock.prefix, switching: switching) { text in
                     await MainActor.run { self.progress = text }
                 }
                 SteamLog.event("[dock-client-reseed] pinned client in place")
@@ -244,6 +268,11 @@ struct MadeiraDockView: View {
     @State private var showSignIn = false
     let start: (DockGame, Bool) -> Void
 
+    /// (dock-client-choice) The download size of a client build, in whole megabytes, rounded up.
+    private static func megabytes(_ id: Int) -> Int {
+        (SteamRuntimeFiles.build(id: id).packages.reduce(0) { $0 + $1.bytes } + 999_999) / 1_000_000
+    }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -259,11 +288,25 @@ struct MadeiraDockView: View {
                     }
                 }
                 Section {
+                    if SteamRuntimeFiles.choiceEnabled {
+                        Picker("Client build", selection: Binding(get: { dock.chosenBuild }, set: { dock.setClientBuild($0) })) {
+                            ForEach(SteamRuntimeFiles.builds, id: \.id) { Text($0.short).tag($0.id) }
+                        }
+                        .pickerStyle(.segmented)
+                        .disabled(dock.preparing)
+                        Text(SteamRuntimeFiles.build(id: dock.chosenBuild).detail).font(.footnote).foregroundStyle(.secondary)
+                    }
                     if dock.clientInstalled {
                         if dock.preparing {
                             HStack(spacing: 12) { ProgressView(); Text(dock.progress).foregroundStyle(.secondary) }
                         } else {
-                            Label("Valve's client components are installed", systemImage: "checkmark.circle")
+                            Label(dock.installedBuild.map { "Valve's client components are installed (\(SteamRuntimeFiles.build(id: $0).title))" }
+                                    ?? "Valve's client components are installed", systemImage: "checkmark.circle")
+                            if SteamRuntimeFiles.choiceEnabled, dock.canSwitchClient {
+                                Button("Switch to the \(SteamRuntimeFiles.build(id: dock.chosenBuild).title) client (about \(Self.megabytes(dock.chosenBuild)) MB)") {
+                                    dock.switchClient()
+                                }
+                            }
                             if MadeiraConfig.flag("MADEIRA_DOCK_CLIENT_RESEED", fallback: false) {
                                 Button("Repair Steam client (replace with the supported build)") { dock.reseedClient() }
                             }
@@ -271,10 +314,11 @@ struct MadeiraDockView: View {
                     } else if dock.preparing {
                         HStack(spacing: 12) { ProgressView(); Text(dock.progress).foregroundStyle(.secondary) }
                     } else {
-                        Button("Download Valve's client components (about 73 MB)") { dock.prepareClient() }
+                        Button("Download Valve's client components (about \(Self.megabytes(dock.chosenBuild)) MB)") { dock.prepareClient() }
                     }
                 } header: { Text("Steam client") } footer: {
-                    Text("Downloaded from Valve's update servers and checked against pinned SHA-256 sums. Existing Steam files are kept.")
+                    Text("Downloaded from Valve's update servers and checked against pinned SHA-256 sums. Existing Steam files are kept."
+                         + (SteamRuntimeFiles.choiceEnabled ? " Switching the client build keeps your games, saves and sign-in; close any running game first." : ""))
                 }
                 Section {
                     if dock.games.isEmpty {

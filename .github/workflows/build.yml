@@ -48,7 +48,10 @@ jobs:
           python3 tests/host/check-app-link-inputs.py
           python3 tests/host/check-runtime-components.py
           python3 tests/host/check-ntdll-tls-sync.py
+          python3 tests/host/check-wow-routes.py
+          python3 tests/host/check-bcd-recommendations.py
       - name: Check touch control layouts and editor
+          python3 tests/host/check-dxmt-d9-vb-range.py
         run: python3 tests/host/check-control-presets.py
       - name: Check Steam connection recovery
         if: hashFiles('tests/host/check-steam-cm-transport.py') != ''
@@ -187,7 +190,7 @@ jobs:
       - id: sdk
         run: bash tools/build/ci-input-key.sh
       - id: key
-        run: echo "key=i386-windows-$(git rev-parse HEAD:wine)-$(git rev-parse HEAD:dxmt)-${{ hashFiles('build/wine-i386/**', 'build/dxmt-patches/**', 'tools/build/setup-llvm-mingw.sh', 'tools/build/build-shader-headers.sh') }}" >> "$GITHUB_OUTPUT"
+        run: echo "key=i386-windows-$(git rev-parse HEAD:wine)-$(git rev-parse HEAD:dxmt)-${{ hashFiles('build/wine-i386/**', 'third-party/cnc-ddraw/**', 'third-party/d3d8to9/**', 'build/dxmt-patches/**', 'tools/build/setup-llvm-mingw.sh', 'tools/build/build-shader-headers.sh') }}" >> "$GITHUB_OUTPUT"
       - id: cache
         uses: actions/cache@v4
         with:

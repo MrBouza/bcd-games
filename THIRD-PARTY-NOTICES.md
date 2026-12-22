@@ -45,6 +45,8 @@ dependency license texts are in `LICENSES/`. See "Why GPL-3.0-or-later" below.
 | **Noto Sans JP** (Noto Sans CJK, SubsetOTF Regular) | SIL OFL 1.1 | Unmodified font file `app/Madeira/fonts-ja/NotoSansJP-Regular.otf` from [`notofonts/noto-cjk`](https://github.com/notofonts/noto-cjk) commit `f8d1575`, SHA-256 `dff723ba59d57d136764a04b9b2d03205544f7cd785a711442d6d2d085ac5073` | Copied into the prefix's `C:\windows\Fonts` only for a game with **Japanese locale** on, so Japanese text has a font. Licence text in `app/Madeira/fonts-ja/LICENSE-NotoSansJP-OFL-1.1.txt`. Wine's code page tables `c_932/936/949/950.nls` (`app/Madeira/nls/extra`) come unmodified from the Wine fork. |
 | **Wine Gecko** 2.47.4 | MPL-2.0 | **Not bundled.** The app downloads Wine's own installers, `wine-gecko-2.47.4-x86.msi` and `wine-gecko-2.47.4-x86_64.msi`, from WineHQ (`app/Madeira/WineGecko.swift`), checks them against the SHA-256s in `wine/dlls/appwiz.cpl/addons.c`, and Wine installs them unmodified into the prefix | Wine's mshtml (Internet Explorer's web view) for 32-bit and 64-bit programs. Source: `wine-gecko-2.47.4-src.tar.xz` at `https://dl.winehq.org/wine/wine-gecko/2.47.4/`. |
 | **Mesa** 26.2.4 — `opengl32.dll`, `libgallium_wgl.dll` (`x86_64-opengl`, when built) | MIT (most files; each file's SPDX identifier governs), with BSL-1.0 (`src/c11/impl/threads_win32.c`), BLAKE3 (Apache-2.0 selected of CC0-1.0 / Apache-2.0), Berkeley SoftFloat 3e (BSD-3-Clause), zlib 1.3.1 (Zlib) and DirectX-Headers v1.619.1 (MIT) | upstream licences + **Madeira's two patches GPL-3.0-or-later** (`build/mesa-d3d12/patches/`) | Windows x64 OpenGL driver on D3D12 (OpenGL → D3D12 → `madeira_d3d12` → Metal). Built from the pinned release tarball by `build/mesa-d3d12/build.sh`; not committed as a binary. Licence texts in `LICENSES/MIT-Mesa.txt`, `BSL-1.0-Mesa.txt`, `Apache-2.0-BLAKE3.txt`, `BSD-3-SoftFloat-3e.txt`, `Zlib-zlib.txt`, `MIT-DirectX-Headers.txt`. |
+| **cnc-ddraw** v7.1.0.0 (FunkyFr3sh) | **MIT** (Copyright (c) 2022 github.com/FunkyFr3sh); inside it LodePNG (zlib, Lode Vandevenne), Khronos headers (MIT), code from Microsoft Detours (MIT), crc32.c (public domain) | Unmodified sources in `third-party/cnc-ddraw` (SHA256SUMS, `BCD-SOURCE.txt`), built for i686 by `build/wine-i386/build-cnc-ddraw.sh` into the i386 farm as `cnc-ddraw.dll`; not committed as a binary | Opt-in DirectDraw for 32-bit games: linked as `syswow64\ddraw.dll` only with `env.MADEIRA_DDRAW = cnc` (Wine's `ddraw.dll` stays the default). Ported from BCD. Licence text in `LICENSES/MIT-cnc-ddraw.txt`. |
+| **d3d8to9** v1.16.0 (crosire) | **BSD-2-Clause** (Copyright (C) 2015 Patrick Mours) | Unmodified sources in `third-party/d3d8to9` (SHA256SUMS, `BCD-SOURCE.txt`), built for i686 by `build/wine-i386/build-d3d8to9.sh` into the i386 farm as `d3d8to9.dll`; not committed as a binary | Opt-in Direct3D 8 for 32-bit games on the session's Direct3D 9: linked as `syswow64\d3d8.dll` only with `env.MADEIRA_D3D8 = d3d9` (Wine's `d3d8.dll` stays the default). Ported from BCD. Licence text in `LICENSES/BSD-2-d3d8to9.txt`. |
 
 ## Wine Linux engine (optional; only in builds that bundle it)
 
@@ -213,6 +215,12 @@ The opt-in DLL list (`env.MADEIRA_OPTIN_DLLS`, `build/wine-pe/build-optin-dlls.s
 ported from BCD under GPL-3.0 with BCD's additional terms; their text is `LICENSE-BCD.md` at the top of this repository.
 A build that contains it comes with its full source.
 
+The Direct3D 8 and DirectDraw routes (`env.MADEIRA_D3D8 = d3d9`, `env.MADEIRA_DDRAW = cnc`: `madeira_link_wow_routes` in
+`app/Madeira/WineProcessBridge.m`, `build/wine-i386/build-d3d8to9.sh`, `build/wine-i386/build-cnc-ddraw.sh`,
+`third-party/cnc-ddraw/bcd/ddraw_dx1.h` and the `BCD-SOURCE.txt` notes) are ported from BCD 0.1.1014 (round 602) by
+MrBouza on 2026-12-22, under GPL-3.0 with BCD's additional terms (`LICENSE-BCD.md`); the third-party sources they build
+are listed in the table above.
+
 [BCD](https://github.com/thebcd69/bcd-games) is a GPL-3.0-or-later fork of Madeira by
 **thebcd69** (the same person as bahacan16 in the credits). Two sets of his work entered
 this repository through pull request #516 (merged 2026-11-01) without naming him, and
@@ -300,6 +308,10 @@ commit 438afa4): #658 emu-ret-fastpath (`env.MADEIRA_EMU_RET_FASTPATH`, build/nt
 #655 audio-clock-guard (`env.MADEIRA_AUDIO_CLOCK_GUARD`, build/ntdll-unix/audio_clock_guard.h, audio_null_ios.c),
 #656 sendport-cache (`env.MADEIRA_SENDPORT_CACHE`, build/wineserver/mach_ios.c). The copied lines keep their
 licence notice and credit comments. A build containing them is posted with its full source.
+
+The Direct3D 9 vertex-buffer range refresh (build/dxmt-patches/0027-d3d9-vertex-range-per-draw.patch, env.DXMT_D9_VB_RANGE, and tests/host/check-dxmt-d9-vb-range.py) follows BCD's tools/patch-dxmt-d9-vb-range.py and its test, written again for Madeira's index-range code by MrBouza on 2026-12-22 (GPL-3.0 with BCD's terms; the new d3d9_vb_range.hpp is under DXMT's Zlib licence).
+
+BCD's tested per-game settings (recommended/recommendations.json version 102, 2026-12-14) are in build/bcd-recommendations/recommendations.json, unchanged; build/tools/gen-bcd-recommendations.py turns the lists for games Madeira has no list of its own for into GameRecommendations.bcdTitles (ported by MrBouza on 2026-12-22, under GPL-3.0 with BCD's terms; modified for Madeira on 2026-12-22: only complete lists BCD's notes do not mark untried, no trace lines, see the generator's header and build/bcd-recommendations/held.tsv).
 
 ## Microsoft Visual C++ runtime redistributables — NOT DISTRIBUTED
 

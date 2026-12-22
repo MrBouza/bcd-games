@@ -42,3 +42,29 @@ patches onto it (or drop a patch the new pin already covers).
 0044 fex-term-suspend (build 205; off by default; source and credit: pending-prs/fex-term-suspend/README.md)
 
 0045 fex-wow64-int81 (build 205; off by default; source and credit: pending-prs/fex-wow64-int81/README.md)
+
+0058 fex-moffs-rip (off by default; source and credit: pending-prs/fex-moffs-rip/README.md)
+
+0059 fex-exit-runaway (off by default; source and credit: pending-prs/fex-exit-runaway/README.md)
+
+0060 fex-inval-null-thread (off by default; source and credit: pending-prs/fex-inval-null-thread/README.md)
+
+0061 fex-ec-teardown-ctx (off by default; source and credit: pending-prs/fex-ec-teardown-ctx/README.md)
+
+0062 fex-threadterm-clear-area (off by default; source and credit: pending-prs/fex-threadterm-clear-area/README.md)
+
+0063 fex-flush-selfshared (off by default; source and credit: pending-prs/fex-flush-selfshared/README.md)
+
+0064 fex-wow-threads-ctor (off by default; source and credit: pending-prs/fex-wow-threads-ctor/README.md)
+
+0065 fex-thread-init-nomem (off by default; source and credit: pending-prs/fex-thread-init-nomem/README.md)
+
+0066 fex-wow-recursive-tcm (off by default; source and credit: pending-prs/fex-wow-recursive-tcm/README.md)
+
+0067 fex-mono-bp-unlocked-miss (off by default; source and credit: pending-prs/fex-mono-bp-unlocked-miss/README.md)
+
+0068 fex-spin-park (off by default; source and credit: pending-prs/fex-spin-park/README.md)
+
+0069 fex-memmove-exit-thunk (build-time, no switch; source and credit: pending-prs/fex-memmove-exit-thunk/README.md)
+
+0070 fex-apple-features (off by default; source and credit: pending-prs/fex-apple-features/README.md)

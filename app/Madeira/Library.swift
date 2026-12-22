@@ -616,8 +616,40 @@ struct LibraryEntry: Codable, Identifiable {
             let mine = arguments.trimmingCharacters(in: .whitespacesAndNewlines)
             if !mine.isEmpty { own = own.isEmpty ? mine : own + " " + mine }
         }
+        // unity-system-allocator: on a small address map Unity's own allocator runs out of room.
+        if unityUsesSystemAllocator.on, !own.lowercased().contains("-systemallocator") {
+            own = own.isEmpty ? "-systemallocator" : own + " -systemallocator"
+        }
         guard epicAppName != nil, let transient = Self.transientArguments(for: id), !transient.isEmpty else { return own }
         return own.isEmpty ? transient : transient + " " + own
+    }
+
+    /// unity-system-allocator (build 229): a Unity player keeps each of its heaps in a 256 MB region that it
+    /// reserves as 511 MB (0x1ffff000) and never gives back: working runs on a 512 GB map hold 17-18 of them,
+    /// about 9 GB of address space. A map that ends at 0x458000000 (17.4 GB, no extended VA) has about
+    /// 5 GB left after the system libraries, the FEX arena and the JIT pool, so the 3rd to 5th region finds
+    /// no gap (NO GAP FITS size=0x20000000, c0000017) and UnityPlayer.dll writes to address 0 (Unity issue
+    /// 14288). Unity's own -systemallocator argument makes it allocate through malloc instead; Husk PR 193
+    /// measured 16 regions (4 GB) -> 4 (1 GB) at the same memory use. A launch argument only: no game file
+    /// changes. On by itself for Cozy Grove and Touhou Fumo Racing on a map under 32 GB; a game's own
+    /// env.MADEIRA_UNITY_SYSTEM_ALLOCATOR = 1 turns it on for another Unity game (any map), = 0 turns it off.
+    var unityUsesSystemAllocator: (on: Bool, note: String) {
+        guard !isBatch, servicesScript == nil, desktop != true,
+              let url = Self.hostURL(ofWindowsPath: launchWindowsPath),
+              FileManager.default.fileExists(atPath: url.deletingLastPathComponent().appendingPathComponent("UnityPlayer.dll").path)
+        else { return (false, "") }
+        let key = "env.MADEIRA_UNITY_SYSTEM_ALLOCATOR"
+        let own = MadeiraConfig.parse((gameConfigText ?? "") + "\n" + GameProfile(windowsPath: windowsPath).text)[key]
+            ?? MadeiraConfig.get(key)
+        if let own = own?.trimmingCharacters(in: .whitespaces).lowercased(), !own.isEmpty {
+            let on = !["0", "off", "no", "false"].contains(own)
+            return (on, "\(key) = \(own) (this game's config)")
+        }
+        let exe = url.lastPathComponent.lowercased()
+        guard ["cozygrove.exe", "touhoufumoracing.exe"].contains(exe) else { return (false, "") }
+        var low: UInt64 = 0, high: UInt64 = 0
+        guard jit_task_map_range(&low, &high), high > 0, high < 0x800000000 else { return (false, "") }
+        return (true, String(format: "address map ends at 0x%llx", high))
     }
     /// Arguments for the launch being prepared only (an Epic game's one-use sign-in
     /// code): never part of the saved entry. ContentView sets them before the launch;
@@ -1078,6 +1110,11 @@ struct LibraryEntry: Codable, Identifiable {
         }
         // unity-vdcfg: set or unset, so one game's choice never stays for the next session.
         if unityNeedsVdcfgPath() { setenv("MADEIRA_VDCFG_PATH", "1", 1) } else { unsetenv("MADEIRA_VDCFG_PATH") }
+        // unity-system-allocator: the argument itself is added in programArguments; this only logs it.
+        let unityAlloc = unityUsesSystemAllocator
+        if unityAlloc.on {
+            LogStore.shared.log("[unity-system-allocator] \(Self.hostURL(ofWindowsPath: launchWindowsPath)?.lastPathComponent ?? "game") starts with -systemallocator: \(unityAlloc.note) (off: env.MADEIRA_UNITY_SYSTEM_ALLOCATOR = 0)")
+        }
         // Exported only when chosen: unset keeps the engine's own default (and any
         // madeira.cfg setting), as before these choices existed.
         // Unset otherwise, so a previous game's choice (a launch that died before the

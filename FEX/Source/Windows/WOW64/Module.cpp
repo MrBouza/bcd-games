@@ -59,6 +59,7 @@ $end_info$
 #include <mutex>
 #include <utility>
 #include <unordered_map>
+#include <new> // fex-wow-threads-ctor (placement new for the thread map)
 #include <ntstatus.h>
 #include <windef.h>
 #include <winternl.h>
@@ -367,7 +368,41 @@ std::optional<FEX::Windows::CPUFeatures> CPUFeatures;
 std::optional<FEX::Windows::OvercommitTracker> OvercommitTracker;
 std::optional<FEX::Windows::ImageTracker> ImageTracker;
 
-std::mutex ThreadCreationMutex;
+// fex-wow-recursive-tcm (ported from BCD 0.1.1023 tools/patch-fex-ios-wow-recursive-tcm.py, Copyright 2026 thebcd69 (BCD), GPL-3.0-only, see LICENSE-BCD.md; modified for Madeira 2026-12-21: opt-in).
+// wow64.dll's NtProtectVirtualMemory thunk holds this lock from BTCpuNotifyMemoryProtect(FALSE) to (TRUE) while the unix call stores the
+// old protection through the 32-bit program's own pointer. A library that passes a pointer into an SMC-armed page makes the store fault,
+// and the exception path takes this lock again on the same thread. A std::mutex waits for itself for ever; with
+// MADEIRA_FEX_WOW_TCM_RECURSIVE=1 this one lets its owner in again. Unset: it behaves as the std::mutex it wraps. Zero-state (constinit).
+static bool IosTcmRecursiveOn = false;
+class RecursiveThreadCreationMutex {
+public:
+  void lock() {
+    const auto Self = reinterpret_cast<uintptr_t>(CurrentTEB());
+    if (IosTcmRecursiveOn && Self && Owner.load(std::memory_order_relaxed) == Self) {
+      ++Depth;
+      return;
+    }
+    M.lock();
+    Owner.store(Self, std::memory_order_relaxed);
+    Depth = 1;
+  }
+
+  void unlock() {
+    if (Depth > 1) {
+      --Depth;
+      return;
+    }
+    Depth = 0;
+    Owner.store(0, std::memory_order_relaxed);
+    M.unlock();
+  }
+
+private:
+  std::mutex M;
+  std::atomic<uintptr_t> Owner {0};
+  uint32_t Depth {0};
+};
+constinit RecursiveThreadCreationMutex ThreadCreationMutex;
 // Map of TIDs to their FEX thread state, `ThreadCreationMutex` must be locked when accessing
 std::unordered_map<DWORD, FEXCore::Core::InternalThreadState*> Threads;
 
@@ -1252,6 +1287,12 @@ static const char* IosOrderedProfileReason(const fextl::string& ExePath, std::st
 
 void BTCpuProcessInit() {
   FEX::Windows::InitCRTProcess();
+#ifdef FEX_IOS_HOST
+  {
+    const char* E = getenv("MADEIRA_FEX_WOW_TCM_RECURSIVE"); // madeira [fex-wow-recursive-tcm]
+    IosTcmRecursiveOn = E && E[0] == '1';
+  }
+#endif
 
 #ifdef FEX_IOS_HOST
   /* MADEIRA: import the TEB TSD slot offset before anything reads a TEB. A missing or zero export
@@ -1765,11 +1806,32 @@ void BTCpuProcessTerm(HANDLE Handle, BOOL After, ULONG Status) {
   }
 }
 
+#ifdef FEX_IOS_HOST
+// fex-thread-init-nomem (ported from BCD 0.1.1023 tools/patch-fex-ios-thread-init-nomem.py, Copyright 2026 thebcd69 (BCD), GPL-3.0-only, see LICENSE-BCD.md; modified for Madeira 2026-12-21: opt-in).
+// Not declared by FEX's winternl.h; ntdll exports it (Source/Windows/Defs/ntdll.def)
+extern "C" NTSTATUS WINAPI NtTerminateThread(HANDLE, LONG);
+#endif
 void BTCpuThreadInit() {
   static constexpr size_t DefaultWow64CS {4};
-  std::scoped_lock Lock(ThreadCreationMutex);
+  std::unique_lock Lock(ThreadCreationMutex); // fex-thread-init-nomem: released before a thread without a state ends
   FEX::Windows::InitCRTThread();
   auto* Thread = CTX->CreateThread();
+#ifdef FEX_IOS_HOST
+  /* fex-thread-init-nomem: CreateThread returns NULL when the emulator's window has no room for another thread state. The
+   * lines below used it at once and the NULL read ended the whole process. With MADEIRA_FEX_THREAD_INIT_NOMEM=1 this thread
+   * ends alone instead; the lock is released first, since the thread never returns from NtTerminateThread. */
+  static const bool IosThreadInitNoMemOn = [] {
+    const char* E = getenv("MADEIRA_FEX_THREAD_INIT_NOMEM");
+    return E && E[0] == '1';
+  }();
+  if (!Thread && IosThreadInitNoMemOn) {
+    LogMan::Msg::EFmt("[wow64-tls] tid={:#x} CreateThread returned null: no room for another thread state; this thread ends "
+                      "with STATUS_NO_MEMORY", GetCurrentThreadId());
+    Lock.unlock();
+    NtTerminateThread(NtCurrentThread(), STATUS_NO_MEMORY);
+    return;
+  }
+#endif
 
   // Default segment setup.
   auto Frame = Thread->CurrentFrame;
@@ -1824,6 +1886,22 @@ void BTCpuThreadInit() {
   }
 #endif
 
+#ifdef FEX_IOS_HOST
+  /* fex-wow-threads-ctor (ported from BCD 0.1.1023 tools/patch-fex-ios-wow-threads-ctor.py, Copyright 2026 thebcd69 (BCD), GPL-3.0-only, see LICENSE-BCD.md; modified for Madeira 2026-12-21: opt-in; the start-up report line was dropped).
+   * A thread map that still has no initial state (max_load_factor 0: its static initialiser did not take effect, as BCD saw on
+   * iOS 18) would throw inside emplace below, and the throw ends the process. The line is always logged for such a map; the map
+   * is constructed here only with MADEIRA_FEX_WOW_THREADS_CTOR=1. A map that was initialised never gets here. */
+  if (Threads.max_load_factor() <= 0.0f) {
+    const char* CtorOpt = getenv("MADEIRA_FEX_WOW_THREADS_CTOR");
+    const bool CtorOn = CtorOpt && CtorOpt[0] == '1';
+    LogMan::Msg::EFmt("[wow64-ctor] Threads@{} max_load_factor={} bucket_count={} size={}: the static initialiser had no effect; {}",
+                      static_cast<void*>(&Threads), Threads.max_load_factor(), Threads.bucket_count(), Threads.size(),
+                      CtorOn ? "constructing the thread map now" : "left as it is (MADEIRA_FEX_WOW_THREADS_CTOR is not 1)");
+    if (CtorOn) {
+      ::new (static_cast<void*>(&Threads)) std::unordered_map<DWORD, FEXCore::Core::InternalThreadState*>();
+    }
+  }
+#endif
   auto ThreadTID = GetCurrentThreadId();
   Threads.emplace(ThreadTID, Thread);
   if (StatAllocHandler) {

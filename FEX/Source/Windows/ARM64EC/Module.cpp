@@ -1923,6 +1923,12 @@ extern "C" const uint64_t IosGuestBranchTraceLayout[3] = {
 // MADEIRA fex-free-before: set once in ProcessInit from MADEIRA_FEX_FREE_BEFORE (default off).
 static bool IosFreeBefore = false;
 
+// fex-ec-teardown-ctx (ported from BCD 0.1.1023 tools/patch-fex-ios-ec-teardown-ctx.py, Copyright 2026 thebcd69 (BCD), GPL-3.0-only, see LICENSE-BCD.md; modified for Madeira 2026-12-21: opt-in). env.MADEIRA_FEX_EC_TEARDOWN_CTX = 1 turns it on; unset or 0: off.
+static bool IosEcTeardownCtx = false;
+// fex-threadterm-clear-area (ported from BCD 0.1.1023 tools/patch-fex-ios-threadterm-clear-area.py, Copyright 2026 thebcd69 (BCD), GPL-3.0-only, see LICENSE-BCD.md; modified for Madeira 2026-12-21: opt-in). env.MADEIRA_FEX_THREADTERM_CLEAR_AREA = 1 turns it on; unset or 0: off.
+static bool IosThreadTermClearArea = false;
+// fex-flush-selfshared (ported from BCD 0.1.1023 tools/patch-fex-ios-flush-selfshared.py, Copyright 2026 thebcd69 (BCD), GPL-3.0-only, see LICENSE-BCD.md; modified for Madeira 2026-12-21: opt-in). env.MADEIRA_FEX_FLUSH_SELFSHARED = 1 turns it on; unset or 0: off.
+static bool IosFlushSelfShared = false;
 NTSTATUS ProcessInit() {
   /* iOS-Madeira: DualMap::WriteOffset (RX→RW alias distance) is set below,
    * after InitCRTProcess() populates the environment, and BEFORE InitCore().
@@ -1955,6 +1961,18 @@ NTSTATUS ProcessInit() {
      * ProcessParameters->hStdError is not usable yet, so the ml707 build's
      * WriteFile report never reached the log at all. */
     IosTebTsdImportFound = Published != nullptr ? 1u : 0u;
+    {
+      const char* E = getenv("MADEIRA_FEX_EC_TEARDOWN_CTX"); // madeira [fex-ec-teardown-ctx]
+      IosEcTeardownCtx = E && E[0] == '1';
+    }
+    {
+      const char* E = getenv("MADEIRA_FEX_THREADTERM_CLEAR_AREA"); // madeira [fex-threadterm-clear-area]
+      IosThreadTermClearArea = E && E[0] == '1';
+    }
+    {
+      const char* E = getenv("MADEIRA_FEX_FLUSH_SELFSHARED"); // madeira [fex-flush-selfshared]
+      IosFlushSelfShared = E && E[0] == '1';
+    }
     const char* StaleNoExec = getenv("MADEIRA_EC_STALE_NOEXEC"); // madeira [stale-noexec]
     if (StaleNoExec && StaleNoExec[0] == '1') {
       Exception::IosStaleNoExec = 1;
@@ -2523,6 +2541,22 @@ static void SuspendAllThreadsForTerm() {
                     Pass + (NotYet == 0), NotYet ? " GAVE UP" : "");
 }
 
+// Build-time off switch: -DMADEIRA_FEX_NO_MEMMOVE_EXIT_THUNK in CMAKE_CXX_FLAGS keeps the old link (no exit thunk).
+#if defined(ARCHITECTURE_arm64ec) && defined(__clang__) && !defined(MADEIRA_FEX_NO_MEMMOVE_EXIT_THUNK)
+// fex-memmove-exit-thunk (ported from BCD 0.1.1023 tools/patch-fex-ios-memmove-exit-thunk.py, Copyright 2026 thebcd69 (BCD),
+// GPL-3.0-only, see LICENSE-BCD.md; modified for Madeira 2026-12-21: comment only). Clang lowers C++ memmove calls via
+// @llvm.memmove without emitting #memmove$exit_thunk, causing lld-link to patch
+// x10 = ImageBase+0 ("MZ") in #memmove's ARM64EC import stub. Explicit
+// no_builtin calls force Clang to emit the standard $iexit_thunk$cdecl$i8$i8i8i8
+// aliases for memmove, memcpy, and memset with zero runtime overhead.
+__attribute__((used, noinline, no_builtin("memmove", "memcpy", "memset")))
+static void IosAnchorBuiltinExitThunks(void* Dst, const void* Src, int Val, size_t Count) {
+  (void)memmove(Dst, Src, Count);
+  (void)memcpy(Dst, Src, Count);
+  (void)memset(Dst, Val, Count);
+}
+#endif
+
 void ProcessTerm(HANDLE Handle, BOOL After, NTSTATUS Status) {
   if (!After) {
     ProcessTerminating.store(true, std::memory_order_relaxed);
@@ -2781,6 +2815,9 @@ bool ResetToConsistentStateImpl(const ThreadCPUArea CPUArea, EXCEPTION_RECORD* E
   }
 #endif
 
+  if (IosEcTeardownCtx && !CTX) {   // fex-ec-teardown-ctx: the emulator was torn down while the process ends; nothing here can
+    return false;   // handle this exception, so it goes on to Wine (as for any pc outside the JIT) instead of faulting here
+  }
   bool IsJIT = CTX->IsAddressInCodeBuffer(Thread, NativeContext->Pc);
   if (Exception->ExceptionCode == EXCEPTION_DATATYPE_MISALIGNMENT &&
       Exception::HandleUnalignedAccess(CPUArea, *NativeContext, IsJIT, false,
@@ -3234,11 +3271,52 @@ static bool IosFlushUnderOwnLock() {
   return true;
 }
 
+// fex-flush-selfshared (credit above ProcessInit):
+// CompileCode / IOSFlushOneInstr call NtFlushInstructionCache on FEX's own JIT
+// pool while CompileBlock holds CodeInvalidationMutex SHARED. If a nested guest
+// fault/SEH cleared CPUArea->InSyscallCallback, Wine's NtFlushInstructionCache
+// re-enters BTCpu64FlushInstructionCache and takes CodeInvalidationMutex
+// EXCLUSIVELY on the same thread (guaranteed self-deadlock, w=00010001). Every
+// normal guest flush runs with TEB+0x16f0 == 0 and TEB+0x16d0 == 0.
+static bool IosFlushSelfHoldsCodeLock() {
+  if (!IosFlushSelfShared || !CTX) {
+    return false;
+  }
+  uint64_t Teb = 0;
+  __asm__ volatile("mov %0, x18" : "=r"(Teb));
+  const uint64_t Stamp = CTX->GetCodeInvalidationMutex().IosStampAddress();
+  auto SelfHeld = [Stamp](uint64_t T) {
+    if (!T) {
+      return false;
+    }
+    const bool SharedSelf = *reinterpret_cast<const uint32_t*>(T + 0x16f0) != 0 &&
+                            *reinterpret_cast<const uint64_t*>(T + 0x16f8) == Stamp;
+    const bool UnpubSelf = *reinterpret_cast<const uint64_t*>(T + 0x16d0) != 0;
+    return SharedSelf || UnpubSelf;
+  };
+#ifdef FEX_IOS_HOST
+  const uint64_t TebTsd = reinterpret_cast<uint64_t>(IOSLoadTEB());
+#else
+  const uint64_t TebTsd = 0;
+#endif
+  return SelfHeld(Teb) || (TebTsd != Teb && SelfHeld(TebTsd));
+}
+
 void FlushInstructionCacheHeavy(const void* Address, SIZE_T Size) {
   if (!InvalidationTracker || ProcessTerminating.load(std::memory_order_relaxed) || !GetCPUArea().ThreadState()) {
     return;
   }
   if (IosFlushUnderOwnLock()) {
+    return;
+  }
+
+  if (IosFlushSelfHoldsCodeLock()) {   // fex-flush-selfshared
+    static std::atomic<uint32_t> Skips {0};
+    const auto N = ++Skips;
+    if (N <= 16) {
+      LogMan::Msg::EFmt("[flush-selfshared] #{} addr={} size={:#x}: thread already holds CodeInvalidationMutex shared -- skipping self-deadlocking re-entry",
+                        N, Address, static_cast<uint64_t>(Size));
+    }
     return;
   }
 
@@ -3254,12 +3332,32 @@ void BTCpu64FlushInstructionCache(const void* Address, SIZE_T Size) {
     return;
   }
 
+  if (IosFlushSelfHoldsCodeLock()) {   // fex-flush-selfshared
+    static std::atomic<uint32_t> Skips {0};
+    const auto N = ++Skips;
+    if (N <= 16) {
+      LogMan::Msg::EFmt("[flush-selfshared] #{} addr={} size={:#x}: thread already holds CodeInvalidationMutex shared -- skipping self-deadlocking re-entry",
+                        N, Address, static_cast<uint64_t>(Size));
+    }
+    return;
+  }
+
   std::scoped_lock Lock(ThreadCreationMutex);
   InvalidationTracker->InvalidateAlignedInterval(reinterpret_cast<uint64_t>(Address), static_cast<uint64_t>(Size), false);
 }
 
 void BTCpu64NotifyMemoryDirty(void* Address, SIZE_T Size) {
   if (!InvalidationTracker || ProcessTerminating.load(std::memory_order_relaxed) || !GetCPUArea().ThreadState()) {
+    return;
+  }
+
+  if (IosFlushSelfHoldsCodeLock()) {   // fex-flush-selfshared
+    static std::atomic<uint32_t> Skips {0};
+    const auto N = ++Skips;
+    if (N <= 16) {
+      LogMan::Msg::EFmt("[flush-selfshared] #{} addr={} size={:#x}: thread already holds CodeInvalidationMutex shared -- skipping self-deadlocking re-entry",
+                        N, Address, static_cast<uint64_t>(Size));
+    }
     return;
   }
 
@@ -4352,6 +4450,12 @@ NTSTATUS ThreadTerm(HANDLE Thread, LONG ExitCode) {
   }
 #endif
   CTX->DestroyThread(ThreadState);
+  // fex-threadterm-clear-area: the state is gone; the CPU area must not name it (an exception on this thread reaches
+  // ResetToConsistentState, whose `!CPUArea.ThreadState()` guard is for exactly this)
+  if (IosThreadTermClearArea) {
+    CPUArea.ThreadState() = nullptr;
+    CPUArea.StateFrame() = nullptr;
+  }
   ::VirtualFree(reinterpret_cast<void*>(CPUArea.EmulatorStackLimit()), 0, MEM_RELEASE);
   if (ThreadTID == GetCurrentThreadId()) {
     static std::atomic<uint32_t> DeinitCount;
