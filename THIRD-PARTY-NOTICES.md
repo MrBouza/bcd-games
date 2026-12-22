@@ -311,6 +311,8 @@ licence notice and credit comments. A build containing them is posted with its f
 
 BCD's tested per-game settings (recommended/recommendations.json version 102, 2026-12-14) are in build/bcd-recommendations/recommendations.json, unchanged; build/tools/gen-bcd-recommendations.py turns the lists for games Madeira has no list of its own for into GameRecommendations.bcdTitles (ported by MrBouza on 2026-12-22, under GPL-3.0 with BCD's terms).
 
+The Direct3D 9 vertex-buffer range refresh (build/dxmt-patches/0027-d3d9-vertex-range-per-draw.patch, env.DXMT_D9_VB_RANGE, and tests/host/check-dxmt-d9-vb-range.py) follows BCD's tools/patch-dxmt-d9-vb-range.py and its test, written again for Madeira's index-range code by MrBouza on 2026-12-22 (GPL-3.0 with BCD's terms; the new d3d9_vb_range.hpp is under DXMT's Zlib licence).
+
 ## Microsoft Visual C++ runtime redistributables — NOT DISTRIBUTED
 
 Games built with MSVC require Microsoft's Visual C++ runtime DLLs. Those are

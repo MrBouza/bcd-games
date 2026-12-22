@@ -4346,7 +4346,7 @@ extension GameRecommendations {
             env.MADEIRA_EC_HOOK_TRACE = 0
             env.MADEIRA_D3D9_X64 = dxmt
             env.MADEIRA_DIRCACHE = 1
-            # BCD also set (not read by this Madeira build): env.DXMT_D9_VB_RANGE = 1
+            env.DXMT_D9_VB_RANGE = 1
             """)),
         SteamTitle(appIDs: [], folders: ["chuchel"],
                    programs: ["chuchel.exe"], steamPrograms: [],
@@ -4691,7 +4691,7 @@ extension GameRecommendations {
             env.MADEIRA_D3D9_X64 = dxmt
             env.MADEIRA_DIRCACHE = 1
             env.MADEIRA_X64_IMAGE_NOCOPY = 1
-            # BCD also set (not read by this Madeira build): env.DXMT_D9_VB_RANGE = 1
+            env.DXMT_D9_VB_RANGE = 1
             """)),
         SteamTitle(appIDs: [20530], folders: ["red faction"],
                    programs: ["redfaction.exe"], steamPrograms: [],
@@ -5506,7 +5506,7 @@ extension GameRecommendations {
             # BCD also set (not read by this Madeira build): env.MADEIRA_FEX_CPUID_CLASSIC = 1
             # BCD also set (not read by this Madeira build): env.MADEIRA_DOCK_INSTALL_SKIP = directx
             env.MADEIRA_PAD_EARLY_SLOT = 1
-            # BCD also set (not read by this Madeira build): env.DXMT_D9_VB_RANGE = 1
+            env.DXMT_D9_VB_RANGE = 1
             """)),
         SteamTitle(appIDs: [1721470], folders: ["poppy playtime"],
                    programs: ["playtimelauncher.exe", "playtimelauncher-win64-shipping.exe"], steamPrograms: [],
@@ -5794,7 +5794,7 @@ extension GameRecommendations {
             # BCD also set (not read by this Madeira build): env.MADEIRA_PAUSE_IN_BACKGROUND = 1
             env.MADEIRA_FILE_TRACE = 1
             env.MADEIRA_FILE_TRACE_LIMIT = 6000
-            # BCD also set (not read by this Madeira build): env.DXMT_D9_VB_RANGE = 1
+            env.DXMT_D9_VB_RANGE = 1
             """)),
         SteamTitle(appIDs: [205100], folders: ["dishonored"],
                    programs: ["dishonored.exe"], steamPrograms: [],
@@ -7237,7 +7237,7 @@ extension GameRecommendations {
             # Reset to Recommended, at the bottom of the game's settings, brings them back.
             env.MADEIRA_EC_HOOK_TRACE = 0
             # BCD also set (not read by this Madeira build): env.MADEIRA_GUARD_NEIGHBOUR_PASS = 1
-            # BCD also set (not read by this Madeira build): env.DXMT_D9_VB_RANGE = 1
+            env.DXMT_D9_VB_RANGE = 1
             """)),
         SteamTitle(appIDs: [254700], folders: ["resident evil 4"],
                    programs: ["bio4.exe"], steamPrograms: [],
@@ -7247,7 +7247,7 @@ extension GameRecommendations {
             # Recommended settings for Resident Evil 4 (2005), from BCD (thebcd69/bcd-games); not yet tested on Madeira.
             # Reset to Recommended, at the bottom of the game's settings, brings them back.
             env.MADEIRA_EC_HOOK_TRACE = 0
-            # BCD also set (not read by this Madeira build): env.DXMT_D9_VB_RANGE = 1
+            env.DXMT_D9_VB_RANGE = 1
             """)),
         SteamTitle(appIDs: [], folders: ["alan wake"],
                    programs: ["alanwake.exe"], steamPrograms: [],
@@ -7257,7 +7257,7 @@ extension GameRecommendations {
             # Recommended settings for Alan Wake, from BCD (thebcd69/bcd-games); not yet tested on Madeira.
             # Reset to Recommended, at the bottom of the game's settings, brings them back.
             env.MADEIRA_EC_HOOK_TRACE = 0
-            # BCD also set (not read by this Madeira build): env.DXMT_D9_VB_RANGE = 1
+            env.DXMT_D9_VB_RANGE = 1
             """)),
         SteamTitle(appIDs: [], folders: [],
                    programs: ["blur.exe"], steamPrograms: [],
@@ -7267,7 +7267,7 @@ extension GameRecommendations {
             # Recommended settings for Blur, from BCD (thebcd69/bcd-games); not yet tested on Madeira.
             # Reset to Recommended, at the bottom of the game's settings, brings them back.
             env.MADEIRA_EC_HOOK_TRACE = 0
-            # BCD also set (not read by this Madeira build): env.DXMT_D9_VB_RANGE = 1
+            env.DXMT_D9_VB_RANGE = 1
             """)),
         SteamTitle(appIDs: [], folders: [],
                    programs: ["ssfiv.exe"], steamPrograms: [],
@@ -7277,7 +7277,7 @@ extension GameRecommendations {
             # Recommended settings for Ultra Street Fighter IV, from BCD (thebcd69/bcd-games); not yet tested on Madeira.
             # Reset to Recommended, at the bottom of the game's settings, brings them back.
             env.MADEIRA_EC_HOOK_TRACE = 0
-            # BCD also set (not read by this Madeira build): env.DXMT_D9_VB_RANGE = 1
+            env.DXMT_D9_VB_RANGE = 1
             """)),
         SteamTitle(appIDs: [], folders: ["mountblade warband"],
                    programs: ["mb_warband.exe"], steamPrograms: [],
@@ -7287,7 +7287,7 @@ extension GameRecommendations {
             # Recommended settings for Mount & Blade: Warband, from BCD (thebcd69/bcd-games); not yet tested on Madeira.
             # Reset to Recommended, at the bottom of the game's settings, brings them back.
             env.MADEIRA_EC_HOOK_TRACE = 0
-            # BCD also set (not read by this Madeira build): env.DXMT_D9_VB_RANGE = 1
+            env.DXMT_D9_VB_RANGE = 1
             """)),
         SteamTitle(appIDs: [], folders: ["team fortress 2"],
                    programs: ["tf_win64.exe"], steamPrograms: [],
@@ -7297,7 +7297,7 @@ extension GameRecommendations {
             # Recommended settings for Team Fortress 2, from BCD (thebcd69/bcd-games); not yet tested on Madeira.
             # Reset to Recommended, at the bottom of the game's settings, brings them back.
             env.MADEIRA_EC_HOOK_TRACE = 0
-            # BCD also set (not read by this Madeira build): env.DXMT_D9_VB_RANGE = 1
+            env.DXMT_D9_VB_RANGE = 1
             """)),
         SteamTitle(appIDs: [], folders: ["left 4 dead 2"],
                    programs: ["left4dead2.exe"], steamPrograms: [],
@@ -7307,7 +7307,7 @@ extension GameRecommendations {
             # Recommended settings for Left 4 Dead 2, from BCD (thebcd69/bcd-games); not yet tested on Madeira.
             # Reset to Recommended, at the bottom of the game's settings, brings them back.
             env.MADEIRA_EC_HOOK_TRACE = 0
-            # BCD also set (not read by this Madeira build): env.DXMT_D9_VB_RANGE = 1
+            env.DXMT_D9_VB_RANGE = 1
             """)),
         SteamTitle(appIDs: [], folders: ["half-life 2 deathmatch"],
                    programs: ["hl2mp_win64.exe"], steamPrograms: [],
@@ -7317,7 +7317,7 @@ extension GameRecommendations {
             # Recommended settings for Half-Life 2: Deathmatch, from BCD (thebcd69/bcd-games); not yet tested on Madeira.
             # Reset to Recommended, at the bottom of the game's settings, brings them back.
             env.MADEIRA_EC_HOOK_TRACE = 0
-            # BCD also set (not read by this Madeira build): env.DXMT_D9_VB_RANGE = 1
+            env.DXMT_D9_VB_RANGE = 1
             """)),
         SteamTitle(appIDs: [], folders: ["call of duty modern warfare 3"],
                    programs: ["iw5sp.exe"], steamPrograms: [],
@@ -7327,7 +7327,7 @@ extension GameRecommendations {
             # Recommended settings for Call of Duty: Modern Warfare 3 (2011), from BCD (thebcd69/bcd-games); not yet tested on Madeira.
             # Reset to Recommended, at the bottom of the game's settings, brings them back.
             env.MADEIRA_EC_HOOK_TRACE = 0
-            # BCD also set (not read by this Madeira build): env.DXMT_D9_VB_RANGE = 1
+            env.DXMT_D9_VB_RANGE = 1
             """)),
         SteamTitle(appIDs: [], folders: ["skyrim"],
                    programs: ["tesv.exe"], steamPrograms: [],
@@ -7337,7 +7337,7 @@ extension GameRecommendations {
             # Recommended settings for The Elder Scrolls V: Skyrim (2011), from BCD (thebcd69/bcd-games); not yet tested on Madeira.
             # Reset to Recommended, at the bottom of the game's settings, brings them back.
             env.MADEIRA_EC_HOOK_TRACE = 0
-            # BCD also set (not read by this Madeira build): env.DXMT_D9_VB_RANGE = 1
+            env.DXMT_D9_VB_RANGE = 1
             """)),
         SteamTitle(appIDs: [], folders: ["splinter cell - double agent"],
                    programs: ["splintercell4.exe"], steamPrograms: [],
@@ -7347,7 +7347,7 @@ extension GameRecommendations {
             # Recommended settings for Tom Clancy's Splinter Cell: Double Agent, from BCD (thebcd69/bcd-games); not yet tested on Madeira.
             # Reset to Recommended, at the bottom of the game's settings, brings them back.
             env.MADEIRA_EC_HOOK_TRACE = 0
-            # BCD also set (not read by this Madeira build): env.DXMT_D9_VB_RANGE = 1
+            env.DXMT_D9_VB_RANGE = 1
             """)),
         SteamTitle(appIDs: [1167630], folders: ["teardown"],
                    programs: ["teardown.exe"], steamPrograms: [],

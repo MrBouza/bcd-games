@@ -50,6 +50,7 @@ jobs:
           python3 tests/host/check-ntdll-tls-sync.py
           python3 tests/host/check-wow-routes.py
           python3 tests/host/check-bcd-recommendations.py
+          python3 tests/host/check-dxmt-d9-vb-range.py
       - name: Check touch control layouts and editor
         run: python3 tests/host/check-control-presets.py
       - name: Check Steam connection recovery
