@@ -1685,6 +1685,60 @@ static void madeira_link_syswow64(NSFileManager *fm, NSString *prefix, NSString 
     }
 }
 
+/* Direct3D 8 and DirectDraw for 32-bit games: two opt-in replacements for Wine's d3d8.dll and ddraw.dll.
+ *
+ *   env.MADEIRA_D3D8 = d3d9   syswow64\d3d8.dll  -> d3d8to9.dll    crosire's d3d8to9 (BSD-2-Clause): Direct3D 8 on the
+ *                                                                 session's Direct3D 9 (DXMT's in a 32-bit session)
+ *   env.MADEIRA_DDRAW = cnc   syswow64\ddraw.dll -> cnc-ddraw.dll  FunkyFr3sh's cnc-ddraw (MIT): DirectDraw drawn through
+ *                                                                 Direct3D 9 or GDI, with scaling and full screen
+ *
+ * Both DLLs are built by build/wine-i386/build.sh into the i386 farm next to Wine's, which stay the default. Runs after
+ * madeira_link_syswow64 relinked the farm, so a session without the line has Wine's DLLs again. Any other value links
+ * nothing; a DLL missing from the bundle leaves Wine's in place and says so.
+ *
+ * SPDX-License-Identifier: GPL-3.0-only
+ * Copyright 2026 thebcd69 (BCD). BCD Material: additional terms under GPL-3.0 section 7 apply; see LICENSE-BCD.md.
+ * Ported from BCD (https://github.com/thebcd69/bcd-games, BCD 0.1.1014, app/Madeira/BCDGraphicsRoutes.c, round 602).
+ * Modified by MrBouza, 2026-12-22, for Madeira: a static function here instead of BCDGraphicsRoutes.c/.h; BCD's
+ * default of MADEIRA_D3D8 = d3d9 for the plain desktop session is left out. */
+static void madeira_link_wow_routes(NSString *prefix, NSString *bundle)
+{
+    static const struct { const char *env, *value, *target, *source, *what; } routes[] = {
+        { "MADEIRA_D3D8", "d3d9", "d3d8.dll", "d3d8to9.dll", "Direct3D 8 on Direct3D 9" },
+        { "MADEIRA_DDRAW", "cnc", "ddraw.dll", "cnc-ddraw.dll", "cnc-ddraw, DirectDraw drawn through Direct3D 9" },
+    };
+    const char *values[] = {
+        getenv("MADEIRA_D3D8"),   /* d3d9: a 32-bit game's Direct3D 8 runs on Direct3D 9 (d3d8to9.dll for Wine's d3d8.dll); unset: Wine's */
+        getenv("MADEIRA_DDRAW"),   /* cnc: a 32-bit game's DirectDraw uses cnc-ddraw (scaling, full screen) instead of Wine's ddraw.dll; unset: Wine's */
+    };
+    NSString *farmDir = [prefix stringByAppendingPathComponent:@"drive_c/windows/syswow64"];
+    NSString *i386Dir = [bundle stringByAppendingPathComponent:@"i386-windows"];
+
+    for (size_t i = 0; i < sizeof(routes) / sizeof(routes[0]); i++) {
+        const char *v = values[i];
+        if (!v || strcmp(v, routes[i].value) != 0) continue;
+        const char *source = [[i386Dir stringByAppendingPathComponent:@(routes[i].source)] fileSystemRepresentation];
+        const char *link = [[farmDir stringByAppendingPathComponent:@(routes[i].target)] fileSystemRepresentation];
+        char temp[PATH_MAX + 16];
+        if (access(source, R_OK) != 0) {
+            dprintf(STDERR_FILENO, "[WineProc] %s=%s but this build has no %s -- Wine's %s stays\n",
+                    routes[i].env, routes[i].value, routes[i].source, routes[i].target);
+            continue;
+        }
+        /* Made under a name of its own and renamed over the farm's link: if anything fails, Wine's DLL is still there. */
+        if (snprintf(temp, sizeof temp, "%s.wow-new", link) >= (int)sizeof temp) continue;
+        unlink(temp);
+        if (symlink(source, temp) != 0 || rename(temp, link) != 0) {
+            unlink(temp);
+            dprintf(STDERR_FILENO, "[WineProc] %s=%s: linking %s failed -- Wine's %s stays\n",
+                    routes[i].env, routes[i].value, routes[i].source, routes[i].target);
+            continue;
+        }
+        dprintf(STDERR_FILENO, "[WineProc] %s=%s: %s -> %s (%s; syswow64)\n",
+                routes[i].env, routes[i].value, routes[i].target, routes[i].source, routes[i].what);
+    }
+}
+
 /* <system_dir>\wbem: syswow64\wbem from the i386 farm for 32-bit targets,
  * system32\wbem from the session's farm for 64-bit ones. The farms are flat,
  * but WMI's registered InprocServer32 paths are C:\windows\system32\wbem\<name>
@@ -3764,6 +3818,7 @@ static void *wine_process_thread(void *arg) {
                 madeira_overlay_xaudio2(fm, prefix, YES);   /* VCRedist.swift's XAudio2 2.7 */
                 madeira_overlay_dxnatives(fm, prefix, YES);   /* (dx-natives) only with env.MADEIRA_DX_NATIVES = 1 */
                 madeira_overlay_d3dcompiler47(fm, prefix, YES);   /* (d3dcompiler-47) only with env.MADEIRA_D3DCOMPILER_47 = 1 */
+                madeira_link_wow_routes(prefix, bundlePath);   /* BCD: env.MADEIRA_D3D8 = d3d9, env.MADEIRA_DDRAW = cnc */
             }
             madeira_seed_winsxs_arm64_comctl(fm, prefix, bundlePath, use_arm64ec);   /* hoi4-comctl-v6-x64 */
             madeira_overlay_openal(fm, prefix, bundlePath, has_i386_set, use_arm64ec);   /* OpenAL Soft, only where the prefix has none */
