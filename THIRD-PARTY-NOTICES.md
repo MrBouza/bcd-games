@@ -228,6 +228,12 @@ thebcd69/bcd-games pull request #55) by MrBouza on 2026-12-22 and modified for M
 gives the game as its owner is taken too; an untagged game depot the DLC declares gets the DLC's tag), under GPL-3.0 with
 BCD's additional terms (`LICENSE-BCD.md`). Written with Claude.
 
+The DLC depot key asked again under the DLC's own App ID when Steam refuses it under the game's (in
+`app/Madeira/SwiftSteam/Content/DepotDownloader.swift`) is ported from `dlcDepotKey` in BCD's `BCDSteamDLCDownload.swift`
+by MrBouza on 2026-12-22 and modified for Madeira that day (the game's App ID is still asked first, as before; the depot's
+manifest and download authorization are asked under the App ID that issued the key), under GPL-3.0 with BCD's additional
+terms (`LICENSE-BCD.md`). Written with Claude.
+
 [BCD](https://github.com/thebcd69/bcd-games) is a GPL-3.0-or-later fork of Madeira by
 **thebcd69** (the same person as bahacan16 in the credits). Two sets of his work entered
 this repository through pull request #516 (merged 2026-11-01) without naming him, and

@@ -144,12 +144,30 @@ final class DepotDownloader {
             try Task.checkCancellation()
             guard let gid = depot.manifestID(app.branch) else { continue }
             let key: Data
+            // The app the key was issued under; a DLC depot's files are fetched under the same one.
+            var keyAppID = app.appID
             do {
                 key = try await depotKey(depotID: depot.depotID, appID: app.appID)
             } catch SteamError.depotKeyNotFound(let refused) where depot.dlcAppID != nil {
-                // Owned DLC Steam still refuses a key for is left out; the game installs without it.
-                licenseSkipped.append(refused)
-                continue
+                // Includes work from BCD by thebcd69 (https://github.com/thebcd69/bcd-games): dlcDepotKey from
+                // BCDSteamDLCDownload.swift (GPL-3.0-only), modified for Madeira on 2026-12-22. Written with Claude.
+                // A depot listed in the DLC's own app info (Cyberpunk 2077: Phantom Liberty, depot 2138330) gets
+                // its key under the DLC's App ID, not the game's (eresult 9). Owned DLC Steam refuses under both
+                // is left out; the game installs without it.
+                guard let dlcID = depot.dlcAppID, dlcID != app.appID else {
+                    licenseSkipped.append(refused)
+                    continue
+                }
+                let issued: Data
+                do {
+                    issued = try await depotKey(depotID: depot.depotID, appID: dlcID)
+                } catch SteamError.depotKeyNotFound(_) {
+                    licenseSkipped.append(refused)
+                    continue
+                }
+                SteamLog.event("[steam-dlc] key depot=\(depot.depotID) issued under the DLC's App ID \(dlcID)")
+                key = issued
+                keyAppID = dlcID
             } catch SteamError.depotKeyNotFound(let refused) {
                 // A depot Steam refuses AND the account's licenses do not
                 // include is content this account does not own (another
@@ -162,7 +180,8 @@ final class DepotDownloader {
                 throw SteamError.depotKeyNotFound(refused)
             }
             if session.steamID != 0 { accountID = session.steamID }
-            let contentAppID = !app.freeToDownload ? (depot.fromApp ?? app.appID) : app.appID
+            let contentAppID = keyAppID != app.appID ? keyAppID
+                : (!app.freeToDownload ? (depot.fromApp ?? app.appID) : app.appID)
             // A beta's own manifest is requested under its branch name.
             let manifest = try await fetchManifest(depotID: depot.depotID, appID: contentAppID,
                                                    manifestGID: gid, key: key, hosts: hosts,
